@@ -1,0 +1,148 @@
+# 요리조리 수집기 Alloy 스택  — docker stack deploy 용
+# 기준: 2026-12-17 서버 9대의 /home/kevin/project/monitoring/agent/docker-compose.yml
+#   (7대는 같은 파일, worker4·worker5 는 DB_EXPORTER_PW 한 줄이 더 있음)
+# 배포(매니저에서):  docker stack deploy --with-registry-auth -c stack-agent.yml agent
+#
+# ★ 이 파일은 시험이 필요하다. stack 은 privileged 와 pid: host 를 지원하지 않아서 권한(cap_add)으로 바꿨는데,
+#   이 상태로 컨테이너 수치(cAdvisor)·journal 로그가 전부 들어오는지는 아직 확인하지 못했다(추측).
+#   먼저 서버 1대에서 기존 compose Alloy 를 내리고 시험해 보는 것을 권한다. 안 되면 Alloy 만 compose 로 남겨 둔다.
+# ★ global 서비스는 Drain 상태인 노드에는 뜨지 않는다. manager1, manager2, harbormanager 는 Drain 이라
+#   이 3대는 지금의 compose Alloy 를 그대로 둬야 수집이 유지된다.
+# 각 서버의 config.alloy 는 서버마다 내용이 달라서(worker2, worker4, worker5 는 추가분이 있음) 서버에 있는 파일을 그대로 붙인다.
+#
+# 2026-12-17 수정(오재욱): worker4·worker5(secrets 사용)가 시작 때마다
+#   "mkdirat /run/secrets: read-only file system"로 실패하는 문제를 찾아 고침.
+#   원인: "/var/run:/var/run:ro"가 /var/run(=/run의 심볼릭 링크)을 통째로 읽기전용으로 덮어써서,
+#   시크릿을 위해 Swarm이 새로 만들어야 하는 /run/secrets 마운트포인트가 막혔던 것
+#   (시크릿이 없는 공통 alloy는 /run/secrets를 안 만드니 증상이 없었음. 루트 전체 바인드(source: /)나
+#   rslave 전파는 원인이 아니었음 — 둘 다 빼고 시험해봐도 그대로 실패해서 배제함).
+#   조치: 디렉터리 전체 대신 실제로 필요한 도커 소켓 파일 하나만 바인드하도록 변경.
+#   worker4에서 단독 시험(기존 compose Alloy 내리고 agenttest라는 별도 스택으로 1분+ 안정성·
+#   node/cadvisor 메트릭·journal/docker 로그 수집까지 확인) 후 정상 확인, 이 파일에 반영.
+#   참고로 MariaDB 지표(worker4·worker5 전용 mysql exporter, 127.0.0.1:3306)는 여전히 mysql_up=0 —
+#   mariadb1/mariadb2 Swarm 서비스가 db_net(internal)만 붙어 있어 mode:host 포트가 호스트에
+#   실제로 안 열려 있어서다(db_maxscale이 겪었던 것과 같은 버그). db_net 외 네트워크를 Alloy 쪽에
+#   추가로 붙여 overlay 이름(mariadb1/mariadb2)으로 접속하는 방법도 시험했으나, hostnet이 진짜
+#   host 네트워크 모드라 다른 네트워크와 절대 같이 못 붙어서(Docker 자체 제약) 불가능했다.
+#   남은 해결책은 mariadb1/mariadb2에 db_net 외 네트워크를 붙이는 것뿐인데, 그러면 3306 포트가
+#   worker4·worker5의 실제 LAN IP로 직접 열려버려 MaxScale을 거치지 않는 새 노출 경로가 생긴다 —
+#   DB 보안 모델을 바꾸는 결정이라 황시영님 확인 전까지는 그대로 두고 mysql_up=0으로 남겨둔다.
+version: "3.8"
+
+services:
+  # ───────── 공통 (worker1, worker2, worker3, worker6) ─────────
+  alloy:
+    image: 192.168.0.224/base/alloy:1.0             # [변경] grafana/alloy:v1.22.0 → Harbor 이름
+    user: root
+    # [변경] privileged: true 삭제(stack 미지원) → 필요한 권한만 추가. 충분한지는 시험 필요(추측)
+    cap_add:
+      - SYS_ADMIN
+      - SYS_PTRACE
+      - DAC_READ_SEARCH
+      - SYSLOG
+    # [변경] pid: host 삭제(stack 미지원). 서버 수치는 /host/proc 을 읽으므로 영향이 작을 것으로 본다(추측)
+    environment:
+      - TZ=Asia/Seoul
+      - GOMEMLIMIT=300MiB
+    command:
+      - run
+      - --server.http.listen-addr=127.0.0.1:12345
+      - --storage.path=/var/lib/alloy/data
+      - /etc/alloy/config.alloy
+    volumes: &alloy_volumes
+      - /home/kevin/project/monitoring/agent/config.alloy:/etc/alloy/config.alloy:ro   # [변경] 상대경로 → 절대경로
+      - alloy-data:/var/lib/alloy/data
+      - type: bind                                  # [변경] "/:/host/root:ro,rslave" 를 풀어 씀(뜻은 같음)
+        source: /
+        target: /host/root
+        read_only: true
+        bind:
+          propagation: rslave
+      - /proc:/host/proc:ro
+      - /sys:/host/sys:ro
+      - /sys:/sys:ro
+      - /var/run/docker.sock:/var/run/docker.sock:ro   # [2026-12-17 변경] 디렉터리 전체 대신 소켓 파일만 (사유는 위 주석)
+      - /var/lib/docker:/var/lib/docker:ro
+      - /dev/disk:/dev/disk:ro
+      - /var/log:/var/log:ro
+      - /run/log/journal:/run/log/journal:ro
+      - /etc/machine-id:/etc/machine-id:ro
+    networks: [hostnet]                             # [변경] network_mode: host → 미리 있는 host 네트워크를 external 로 지정
+    deploy:
+      mode: global                                  # 조건에 맞는 모든 노드에 1개씩
+      placement:
+        constraints:
+          - node.hostname != worker4
+          - node.hostname != worker5
+      restart_policy:
+        condition: any                              # [변경] restart: always → deploy.restart_policy
+        delay: 5s
+
+  # ───────── worker4 (MariaDB 지표·느린 쿼리 로그 추가분) ─────────
+  alloy-worker4:
+    image: 192.168.0.224/base/alloy:1.0
+    user: root
+    cap_add: [SYS_ADMIN, SYS_PTRACE, DAC_READ_SEARCH, SYSLOG]
+    # [변경] 기존: 환경변수 DB_EXPORTER_PW=${DB_EXPORTER_PW}(.env)
+    #        config.alloy 가 sys.env("DB_EXPORTER_PW") 로 읽으므로, 시작할 때 secret 파일을 읽어 환경변수로 넘긴다(config.alloy 는 안 고침).
+    entrypoint:
+      - sh
+      - -c
+      - 'export DB_EXPORTER_PW="$$(cat /run/secrets/db_exporter_pw)"; exec /bin/alloy run --server.http.listen-addr=127.0.0.1:12345 --storage.path=/var/lib/alloy/data /etc/alloy/config.alloy'
+    environment:
+      - TZ=Asia/Seoul
+      - GOMEMLIMIT=300MiB
+    secrets:
+      - db_exporter_pw
+    volumes: *alloy_volumes
+    networks: [hostnet]
+    deploy:
+      mode: replicated
+      replicas: 1
+      placement:
+        constraints:
+          - node.hostname == worker4
+      restart_policy:
+        condition: any
+        delay: 5s
+
+  # ───────── worker5 (MariaDB 지표·느린 쿼리 로그·백업 수치 추가분) ─────────
+  alloy-worker5:
+    image: 192.168.0.224/base/alloy:1.0
+    user: root
+    cap_add: [SYS_ADMIN, SYS_PTRACE, DAC_READ_SEARCH, SYSLOG]
+    entrypoint:
+      - sh
+      - -c
+      - 'export DB_EXPORTER_PW="$$(cat /run/secrets/db_exporter_pw)"; exec /bin/alloy run --server.http.listen-addr=127.0.0.1:12345 --storage.path=/var/lib/alloy/data /etc/alloy/config.alloy'
+    environment:
+      - TZ=Asia/Seoul
+      - GOMEMLIMIT=300MiB
+    secrets:
+      - db_exporter_pw
+    volumes: *alloy_volumes
+    networks: [hostnet]
+    deploy:
+      mode: replicated
+      replicas: 1
+      placement:
+        constraints:
+          - node.hostname == worker5
+      restart_policy:
+        condition: any
+        delay: 5s
+
+secrets:
+  db_exporter_pw:
+    external: true
+
+volumes:
+  # [변경] 각 서버에 이미 있는 볼륨을 그대로 쓰도록 이름을 고정했다(로그를 어디까지 보냈는지 기억하는 자리)
+  alloy-data:
+    external: true
+    name: monitoring-agent_alloy-data
+
+networks:
+  hostnet:
+    external: true
+    name: host

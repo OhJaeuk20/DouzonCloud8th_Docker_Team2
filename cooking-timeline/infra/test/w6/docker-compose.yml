@@ -1,0 +1,44 @@
+# w6 (192.168.0.228): MongoDB rs-yorijori 멤버 + Elasticsearch(nori) + Redis
+services:
+  mongo:
+    image: mongo:8.0
+    container_name: mongo
+    restart: unless-stopped
+    command: ["mongod", "--replSet", "rs-yorijori", "--bind_ip_all", "--keyFile", "/etc/mongo-keyfile"]
+    ports: ["27017:27017"]
+    volumes:
+      - mongo-data:/data/db
+      - ../mongo-keyfile:/etc/mongo-keyfile:ro
+    mem_limit: 1536m
+
+  elasticsearch:
+    build:
+      context: ./es
+      args:
+        ES_VERSION: ${ES_VERSION:-8.17.4}
+    image: es-nori:${ES_VERSION:-8.17.4}
+    container_name: elasticsearch
+    restart: unless-stopped
+    environment:
+      discovery.type: single-node
+      ES_JAVA_OPTS: -Xms1g -Xmx1g
+      ELASTIC_PASSWORD: ${ELASTIC_PASSWORD}
+      xpack.security.enabled: "true"
+      xpack.security.http.ssl.enabled: "false"
+    ports: ["9200:9200"]
+    volumes: [es-data:/usr/share/elasticsearch/data]
+    mem_limit: 2g
+
+  redis:
+    image: redis:7.4
+    container_name: redis
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes", "--requirepass", "${REDIS_PASSWORD}"]
+    ports: ["6379:6379"]
+    volumes: [redis-data:/data]
+    mem_limit: 512m
+
+volumes:
+  mongo-data:
+  es-data:
+  redis-data:

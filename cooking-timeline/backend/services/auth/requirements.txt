@@ -1,0 +1,3 @@
+aiomysql==0.3.*  # Trivy 보안 스캔 대응(12-17): 0.2.0에 CVE-2025-62611(HIGH)
+redis==5.*
+bcrypt==4.*

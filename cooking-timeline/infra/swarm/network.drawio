@@ -1,0 +1,159 @@
+<mxfile host="app.diagrams.net" modified="2026-12-17T00:00:00.000Z" agent="Claude Code" version="24.0.0" type="device">
+  <diagram name="네트워크 설계도" id="swarm-net-1">
+    <mxGraphModel dx="1600" dy="900" grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="1" pageScale="1" pageWidth="1500" pageHeight="1100" math="0" shadow="0">
+      <root>
+        <mxCell id="0" />
+        <mxCell id="1" parent="0" />
+
+        <mxCell id="title" value="병렬 조리 타임라인 생성기 — Docker Swarm 오버레이 네트워크 설계도 (2026-12-17, docker network inspect 실측 기준)" style="text;html=1;fontSize=16;fontStyle=1;align=center;verticalAlign=middle;" vertex="1" parent="1">
+          <mxGeometry x="150" y="0" width="1200" height="30" as="geometry" />
+        </mxCell>
+
+        <!-- 외부 접근 -->
+        <mxCell id="u" value="사용자 / 외부" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#FFFFFF;strokeColor=#000000;fontSize=12;fontStyle=1;" vertex="1" parent="1">
+          <mxGeometry x="620" y="40" width="200" height="36" as="geometry" />
+        </mxCell>
+        <mxCell id="entry1" value="VIP 192.168.0.229:443&#10;(haproxy-master/standby, host 모드)" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#dae8fc;strokeColor=#666666;fontSize=10;" vertex="1" parent="1">
+          <mxGeometry x="330" y="100" width="260" height="50" as="geometry" />
+        </mxCell>
+        <mxCell id="entry2" value="any-node:8080,8406&#10;(haproxy-be, ingress 라우팅 메시)" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#dae8fc;strokeColor=#666666;fontSize=10;" vertex="1" parent="1">
+          <mxGeometry x="610" y="100" width="260" height="50" as="geometry" />
+        </mxCell>
+        <mxCell id="entry3" value="any-node:18443&#10;(frontend, ingress)" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#d5e8d4;strokeColor=#666666;fontSize=10;" vertex="1" parent="1">
+          <mxGeometry x="890" y="100" width="200" height="50" as="geometry" />
+        </mxCell>
+        <mxCell id="eu1" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;" edge="1" parent="1" source="u" target="entry1"><mxGeometry relative="1" as="geometry" /></mxCell>
+        <mxCell id="eu2" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;" edge="1" parent="1" source="u" target="entry2"><mxGeometry relative="1" as="geometry" /></mxCell>
+        <mxCell id="eu3" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;" edge="1" parent="1" source="u" target="entry3"><mxGeometry relative="1" as="geometry" /></mxCell>
+
+        <mxCell id="noteufw" value="UFW가 8080을 worker1에서만 허용하도록 설정돼 있었지만, Docker가 게시 포트의 iptables 규칙을 직접(FORWARD 체인) 넣어버려서 실제로는 LAN 전체에서 열려 있음(2026-12-15 확인, 당장은 그대로 두기로 결정 — DOCKER-USER 체인에 넣어야 막힘)" style="shape=note;whiteSpace=wrap;html=1;fillColor=#fff2cc;strokeColor=#d6b656;fontSize=9;size=14;" vertex="1" parent="1">
+          <mxGeometry x="1130" y="85" width="310" height="80" as="geometry" />
+        </mxCell>
+
+        <!-- 물리 LAN -->
+        <mxCell id="glan" value="물리 LAN  192.168.0.0/24  (브리지 NIC enp0s3 전용, 호스트 전용망 없음 — 명시적 포트 게시만 LAN에 노출)" style="rounded=0;whiteSpace=wrap;html=1;fillColor=none;strokeColor=#000000;verticalAlign=top;fontSize=13;fontStyle=1;align=center;" vertex="1" parent="1">
+          <mxGeometry x="40" y="180" width="1420" height="130" as="geometry" />
+        </mxCell>
+
+        <mxCell id="nm1" value="manager1&#10;.220&#10;(게시 포트 없음)" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#FFFFFF;strokeColor=#999999;dashed=1;fontSize=9;" vertex="1" parent="1"><mxGeometry x="60" y="230" width="140" height="70" as="geometry" /></mxCell>
+        <mxCell id="nw1" value="worker1&#10;.221&#10;80,443,8404,8405&#10;(haproxy, host모드)" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#dae8fc;strokeColor=#666666;fontSize=9;" vertex="1" parent="1"><mxGeometry x="210" y="230" width="140" height="70" as="geometry" /></mxCell>
+        <mxCell id="nw2" value="worker2&#10;.222&#10;80,443,8404,8405,&#10;3306,8989" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#dae8fc;strokeColor=#666666;fontSize=9;" vertex="1" parent="1"><mxGeometry x="360" y="230" width="140" height="70" as="geometry" /></mxCell>
+        <mxCell id="nw3" value="worker3&#10;.223&#10;9090,3000,5601,&#10;3100,9093,3200,4317" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#f5f5f5;strokeColor=#666666;fontSize=9;" vertex="1" parent="1"><mxGeometry x="510" y="230" width="140" height="70" as="geometry" /></mxCell>
+        <mxCell id="nhb" value="harbor&#10;.224&#10;443 (Harbor, Compose&#10;별도 운영)" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#cce5ff;strokeColor=#666666;fontSize=9;" vertex="1" parent="1"><mxGeometry x="660" y="230" width="140" height="70" as="geometry" /></mxCell>
+        <mxCell id="nm2" value="manager2&#10;.225&#10;(게시 포트 없음)" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#FFFFFF;strokeColor=#999999;dashed=1;fontSize=9;" vertex="1" parent="1"><mxGeometry x="810" y="230" width="140" height="70" as="geometry" /></mxCell>
+        <mxCell id="nw4" value="worker4&#10;.226&#10;3306&#10;(mariadb1, host모드)" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#f8cecc;strokeColor=#666666;fontSize=9;" vertex="1" parent="1"><mxGeometry x="960" y="230" width="140" height="70" as="geometry" /></mxCell>
+        <mxCell id="nw5" value="worker5&#10;.227&#10;3306&#10;(mariadb2, host모드)" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#f8cecc;strokeColor=#666666;fontSize=9;" vertex="1" parent="1"><mxGeometry x="1110" y="230" width="140" height="70" as="geometry" /></mxCell>
+        <mxCell id="nw6" value="worker6&#10;.228&#10;LAN 노출 없음&#10;(overlay로만 접근)" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#FFFFFF;strokeColor=#999999;dashed=1;fontSize=9;" vertex="1" parent="1"><mxGeometry x="1260" y="230" width="140" height="70" as="geometry" /></mxCell>
+
+        <mxCell id="evxlan" value="VXLAN 캡슐화 (UDP 4789) — 아래 오버레이 네트워크는 이 LAN 위에서 노드 상관없이 동작" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;dashed=1;fontSize=10;" edge="1" parent="1" source="glan" target="lingress">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+
+        <!-- ingress -->
+        <mxCell id="lingress" value="" style="rounded=0;whiteSpace=wrap;html=1;fillColor=none;strokeColor=#000000;" vertex="1" parent="1">
+          <mxGeometry x="40" y="400" width="1420" height="70" as="geometry" />
+        </mxCell>
+        <mxCell id="lingress_lbl" value="ingress (Swarm 기본)&#10;10.0.0.0/24&#10;internal=false" style="text;html=1;align=left;verticalAlign=top;fontSize=10;fontStyle=1;" vertex="1" parent="1">
+          <mxGeometry x="50" y="406" width="190" height="58" as="geometry" />
+        </mxCell>
+        <mxCell id="ing1" value="haproxy-be&#10;(ingress)" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#dae8fc;strokeColor=#666666;fontSize=10;" vertex="1" parent="1"><mxGeometry x="250" y="430" width="130" height="28" as="geometry" /></mxCell>
+        <mxCell id="ing2" value="frontend&#10;(ingress)" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#d5e8d4;strokeColor=#666666;fontSize=10;" vertex="1" parent="1"><mxGeometry x="390" y="430" width="130" height="28" as="geometry" /></mxCell>
+
+        <!-- front_net -->
+        <mxCell id="lfront" value="" style="rounded=0;whiteSpace=wrap;html=1;fillColor=none;strokeColor=#000000;" vertex="1" parent="1">
+          <mxGeometry x="40" y="480" width="1420" height="70" as="geometry" />
+        </mxCell>
+        <mxCell id="lfront_lbl" value="front_net&#10;10.10.10.0/24&#10;internal=false, attachable=true" style="text;html=1;align=left;verticalAlign=top;fontSize=10;fontStyle=1;" vertex="1" parent="1">
+          <mxGeometry x="50" y="486" width="190" height="58" as="geometry" />
+        </mxCell>
+        <mxCell id="fn1" value="haproxy-master" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#dae8fc;strokeColor=#666666;fontSize=10;" vertex="1" parent="1"><mxGeometry x="250" y="510" width="130" height="28" as="geometry" /></mxCell>
+        <mxCell id="fn2" value="haproxy-standby" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#dae8fc;strokeColor=#666666;fontSize=10;" vertex="1" parent="1"><mxGeometry x="390" y="510" width="130" height="28" as="geometry" /></mxCell>
+        <mxCell id="fn3" value="haproxy-be" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#dae8fc;strokeColor=#666666;fontSize=10;" vertex="1" parent="1"><mxGeometry x="530" y="510" width="130" height="28" as="geometry" /></mxCell>
+        <mxCell id="fn4" value="frontend" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#d5e8d4;strokeColor=#666666;fontSize=10;" vertex="1" parent="1"><mxGeometry x="670" y="510" width="130" height="28" as="geometry" /></mxCell>
+
+        <!-- back_net -->
+        <mxCell id="lback" value="" style="rounded=0;whiteSpace=wrap;html=1;fillColor=none;strokeColor=#000000;" vertex="1" parent="1">
+          <mxGeometry x="40" y="560" width="1420" height="70" as="geometry" />
+        </mxCell>
+        <mxCell id="lback_lbl" value="back_net&#10;10.10.20.0/24&#10;internal=false, attachable=true" style="text;html=1;align=left;verticalAlign=top;fontSize=10;fontStyle=1;" vertex="1" parent="1">
+          <mxGeometry x="50" y="566" width="190" height="58" as="geometry" />
+        </mxCell>
+        <mxCell id="bn1" value="haproxy-be" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#dae8fc;strokeColor=#666666;fontSize=10;" vertex="1" parent="1"><mxGeometry x="250" y="590" width="130" height="28" as="geometry" /></mxCell>
+        <mxCell id="bn2" value="auth" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#ffe6cc;strokeColor=#666666;fontSize=10;" vertex="1" parent="1"><mxGeometry x="390" y="590" width="130" height="28" as="geometry" /></mxCell>
+        <mxCell id="bn3" value="recipe" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#ffe6cc;strokeColor=#666666;fontSize=10;" vertex="1" parent="1"><mxGeometry x="530" y="590" width="130" height="28" as="geometry" /></mxCell>
+        <mxCell id="bn4" value="timeline" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#ffe6cc;strokeColor=#666666;fontSize=10;" vertex="1" parent="1"><mxGeometry x="670" y="590" width="130" height="28" as="geometry" /></mxCell>
+        <mxCell id="bn5" value="meal" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#ffe6cc;strokeColor=#666666;fontSize=10;" vertex="1" parent="1"><mxGeometry x="810" y="590" width="130" height="28" as="geometry" /></mxCell>
+        <mxCell id="bn6" value="store&#10;(DB 미사용)" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#ffe6cc;strokeColor=#666666;fontSize=10;" vertex="1" parent="1"><mxGeometry x="950" y="590" width="130" height="28" as="geometry" /></mxCell>
+        <mxCell id="bn7" value="maxscale" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#f8cecc;strokeColor=#666666;fontSize=10;" vertex="1" parent="1"><mxGeometry x="1090" y="590" width="130" height="28" as="geometry" /></mxCell>
+
+        <!-- db_net -->
+        <mxCell id="ldb" value="" style="rounded=0;whiteSpace=wrap;html=1;fillColor=none;strokeColor=#cc0000;strokeWidth=2;" vertex="1" parent="1">
+          <mxGeometry x="40" y="640" width="1420" height="110" as="geometry" />
+        </mxCell>
+        <mxCell id="ldb_lbl" value="db_net&#10;10.10.30.0/24&#10;⚠ internal=true&#10;(LAN에서 직접 접근 불가)" style="text;html=1;align=left;verticalAlign=top;fontSize=10;fontStyle=1;fontColor=#cc0000;" vertex="1" parent="1">
+          <mxGeometry x="50" y="646" width="190" height="98" as="geometry" />
+        </mxCell>
+        <mxCell id="dn1" value="maxscale" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#f8cecc;strokeColor=#666666;fontSize=9;" vertex="1" parent="1"><mxGeometry x="250" y="670" width="125" height="28" as="geometry" /></mxCell>
+        <mxCell id="dn2" value="mariadb1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#f8cecc;strokeColor=#666666;fontSize=9;" vertex="1" parent="1"><mxGeometry x="380" y="670" width="125" height="28" as="geometry" /></mxCell>
+        <mxCell id="dn3" value="mariadb2" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#f8cecc;strokeColor=#666666;fontSize=9;" vertex="1" parent="1"><mxGeometry x="510" y="670" width="125" height="28" as="geometry" /></mxCell>
+        <mxCell id="dn4" value="consumer-maria" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#fff2cc;strokeColor=#666666;fontSize=9;" vertex="1" parent="1"><mxGeometry x="640" y="670" width="125" height="28" as="geometry" /></mxCell>
+        <mxCell id="dn5" value="consumer-mongo" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#fff2cc;strokeColor=#666666;fontSize=9;" vertex="1" parent="1"><mxGeometry x="770" y="670" width="125" height="28" as="geometry" /></mxCell>
+        <mxCell id="dn6" value="mongo1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#d5e8d4;strokeColor=#666666;fontSize=9;" vertex="1" parent="1"><mxGeometry x="900" y="670" width="125" height="28" as="geometry" /></mxCell>
+        <mxCell id="dn7" value="mongo2" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#d5e8d4;strokeColor=#666666;fontSize=9;" vertex="1" parent="1"><mxGeometry x="1030" y="670" width="125" height="28" as="geometry" /></mxCell>
+        <mxCell id="dn8" value="mongo3" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#d5e8d4;strokeColor=#666666;fontSize=9;" vertex="1" parent="1"><mxGeometry x="1160" y="670" width="125" height="28" as="geometry" /></mxCell>
+        <mxCell id="dn9" value="elasticsearch" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#d5e8d4;strokeColor=#666666;fontSize=9;" vertex="1" parent="1"><mxGeometry x="1290" y="670" width="125" height="28" as="geometry" /></mxCell>
+        <mxCell id="dn10" value="monstache" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#d5e8d4;strokeColor=#666666;fontSize=9;" vertex="1" parent="1"><mxGeometry x="250" y="706" width="125" height="28" as="geometry" /></mxCell>
+        <mxCell id="dn11" value="redis" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#e1d5e7;strokeColor=#666666;fontSize=9;" vertex="1" parent="1"><mxGeometry x="380" y="706" width="125" height="28" as="geometry" /></mxCell>
+        <mxCell id="dn12" value="alloy-db" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#FFFFFF;strokeColor=#999999;dashed=1;fontSize=9;fontStyle=2;" vertex="1" parent="1"><mxGeometry x="510" y="706" width="125" height="28" as="geometry" /></mxCell>
+        <mxCell id="dn13" value="grafana" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#f5f5f5;strokeColor=#666666;fontSize=9;" vertex="1" parent="1"><mxGeometry x="640" y="706" width="125" height="28" as="geometry" /></mxCell>
+        <mxCell id="dn14" value="kibana" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#f5f5f5;strokeColor=#666666;fontSize=9;" vertex="1" parent="1"><mxGeometry x="770" y="706" width="125" height="28" as="geometry" /></mxCell>
+        <mxCell id="dn15" value="auth" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#ffe6cc;strokeColor=#666666;fontSize=9;" vertex="1" parent="1"><mxGeometry x="900" y="706" width="125" height="28" as="geometry" /></mxCell>
+        <mxCell id="dn16" value="recipe" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#ffe6cc;strokeColor=#666666;fontSize=9;" vertex="1" parent="1"><mxGeometry x="1030" y="706" width="125" height="28" as="geometry" /></mxCell>
+        <mxCell id="dn17" value="timeline" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#ffe6cc;strokeColor=#666666;fontSize=9;" vertex="1" parent="1"><mxGeometry x="1160" y="706" width="125" height="28" as="geometry" /></mxCell>
+        <mxCell id="dn18" value="meal" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#ffe6cc;strokeColor=#666666;fontSize=9;" vertex="1" parent="1"><mxGeometry x="1290" y="706" width="125" height="28" as="geometry" /></mxCell>
+
+        <!-- kafka_net -->
+        <mxCell id="lkafka" value="" style="rounded=0;whiteSpace=wrap;html=1;fillColor=none;strokeColor=#cc0000;strokeWidth=2;" vertex="1" parent="1">
+          <mxGeometry x="40" y="780" width="1420" height="70" as="geometry" />
+        </mxCell>
+        <mxCell id="lkafka_lbl" value="kafka_net&#10;10.10.40.0/24&#10;⚠ internal=true, attachable=false" style="text;html=1;align=left;verticalAlign=top;fontSize=10;fontStyle=1;fontColor=#cc0000;" vertex="1" parent="1">
+          <mxGeometry x="50" y="786" width="190" height="58" as="geometry" />
+        </mxCell>
+        <mxCell id="kn1" value="kafka-1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#fff2cc;strokeColor=#666666;fontSize=10;" vertex="1" parent="1"><mxGeometry x="250" y="810" width="130" height="28" as="geometry" /></mxCell>
+        <mxCell id="kn2" value="kafka-2" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#fff2cc;strokeColor=#666666;fontSize=10;" vertex="1" parent="1"><mxGeometry x="390" y="810" width="130" height="28" as="geometry" /></mxCell>
+        <mxCell id="kn3" value="kafka-3" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#fff2cc;strokeColor=#666666;fontSize=10;" vertex="1" parent="1"><mxGeometry x="530" y="810" width="130" height="28" as="geometry" /></mxCell>
+        <mxCell id="kn4" value="producer" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#fff2cc;strokeColor=#666666;fontSize=10;" vertex="1" parent="1"><mxGeometry x="670" y="810" width="130" height="28" as="geometry" /></mxCell>
+        <mxCell id="kn5" value="consumer-maria" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#fff2cc;strokeColor=#666666;fontSize=10;" vertex="1" parent="1"><mxGeometry x="810" y="810" width="130" height="28" as="geometry" /></mxCell>
+        <mxCell id="kn6" value="consumer-mongo" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#fff2cc;strokeColor=#666666;fontSize=10;" vertex="1" parent="1"><mxGeometry x="950" y="810" width="130" height="28" as="geometry" /></mxCell>
+
+        <!-- mon_net -->
+        <mxCell id="lmon" value="" style="rounded=0;whiteSpace=wrap;html=1;fillColor=none;strokeColor=#000000;" vertex="1" parent="1">
+          <mxGeometry x="40" y="860" width="1420" height="100" as="geometry" />
+        </mxCell>
+        <mxCell id="lmon_lbl" value="mon_net&#10;10.10.50.0/24&#10;internal=false, attachable=true" style="text;html=1;align=left;verticalAlign=top;fontSize=10;fontStyle=1;" vertex="1" parent="1">
+          <mxGeometry x="50" y="866" width="190" height="88" as="geometry" />
+        </mxCell>
+        <mxCell id="mn1" value="prometheus" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#f5f5f5;strokeColor=#666666;fontSize=10;" vertex="1" parent="1"><mxGeometry x="250" y="890" width="130" height="28" as="geometry" /></mxCell>
+        <mxCell id="mn2" value="grafana" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#f5f5f5;strokeColor=#666666;fontSize=10;" vertex="1" parent="1"><mxGeometry x="390" y="890" width="130" height="28" as="geometry" /></mxCell>
+        <mxCell id="mn3" value="kibana" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#f5f5f5;strokeColor=#666666;fontSize=10;" vertex="1" parent="1"><mxGeometry x="530" y="890" width="130" height="28" as="geometry" /></mxCell>
+        <mxCell id="mn4" value="loki" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#f5f5f5;strokeColor=#666666;fontSize=10;" vertex="1" parent="1"><mxGeometry x="670" y="890" width="130" height="28" as="geometry" /></mxCell>
+        <mxCell id="mn5" value="tempo" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#f5f5f5;strokeColor=#666666;fontSize=10;" vertex="1" parent="1"><mxGeometry x="810" y="890" width="130" height="28" as="geometry" /></mxCell>
+        <mxCell id="mn6" value="alertmanager" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#f5f5f5;strokeColor=#666666;fontSize=10;" vertex="1" parent="1"><mxGeometry x="950" y="890" width="130" height="28" as="geometry" /></mxCell>
+        <mxCell id="mn7" value="ai-diagnosis" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#f5f5f5;strokeColor=#666666;fontSize=10;" vertex="1" parent="1"><mxGeometry x="250" y="926" width="130" height="28" as="geometry" /></mxCell>
+        <mxCell id="mn8" value="alloy-db" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#FFFFFF;strokeColor=#999999;dashed=1;fontSize=10;fontStyle=2;" vertex="1" parent="1"><mxGeometry x="390" y="926" width="130" height="28" as="geometry" /></mxCell>
+
+        <!-- hostnet -->
+        <mxCell id="lhost" value="" style="rounded=0;whiteSpace=wrap;html=1;fillColor=none;strokeColor=#999999;dashed=1;" vertex="1" parent="1">
+          <mxGeometry x="40" y="980" width="1420" height="70" as="geometry" />
+        </mxCell>
+        <mxCell id="lhost_lbl" value="hostnet (Docker &quot;host&quot;)&#10;오버레이 아님 — 노드 NIC 직접 사용" style="text;html=1;align=left;verticalAlign=top;fontSize=10;fontStyle=1;fontColor=#666666;" vertex="1" parent="1">
+          <mxGeometry x="50" y="986" width="190" height="58" as="geometry" />
+        </mxCell>
+        <mxCell id="hn1" value="alloy&#10;(worker1·2·3·6)" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#FFFFFF;strokeColor=#999999;dashed=1;fontSize=9;fontStyle=2;" vertex="1" parent="1"><mxGeometry x="250" y="1010" width="150" height="28" as="geometry" /></mxCell>
+        <mxCell id="hn2" value="alloy-worker4" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#FFFFFF;strokeColor=#999999;dashed=1;fontSize=9;fontStyle=2;" vertex="1" parent="1"><mxGeometry x="410" y="1010" width="150" height="28" as="geometry" /></mxCell>
+        <mxCell id="hn3" value="alloy-worker5" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#FFFFFF;strokeColor=#999999;dashed=1;fontSize=9;fontStyle=2;" vertex="1" parent="1"><mxGeometry x="570" y="1010" width="150" height="28" as="geometry" /></mxCell>
+
+      </root>
+    </mxGraphModel>
+  </diagram>
+</mxfile>

@@ -1,0 +1,3 @@
+# 몽고/카프카로 보낼 때만 필요 (Dockerfile의 EXTRAS=1 빌드 인자)
+pymongo>=4.6
+kafka-python>=2.0

@@ -1,0 +1,74 @@
+# Redis 스택 (Swarm 편입, 2026-12-17)
+# 기존: worker6(192.168.0.228)에 apt로 설치한 systemd redis-server 8.0.5(CLAUDE.md "Redis (12-10 설치)" 참고).
+#       어느 stack 파일에도 없어서 Swarm이 재시작·장애조치를 못 봐주던 상태였음.
+# 이번에 한 것:
+#   1. redis:8.0.5(설치된 버전과 동일) 이미지를 Harbor base 프로젝트에 push(192.168.0.224/base/redis:1.0)
+#   2. 기존 데이터를 redis-cli --rdb로 백업(23개 키, 15KB, root 권한 없이 가능) 후
+#      새 Swarm 볼륨(redis_redis-data)에 dump.rdb로 넣어둠 → 기존 세션 데이터 유지한 채 전환
+#   3. 기존과 같은 worker6에 고정 배치(기존 데이터 볼륨이 거기 있음)
+#   4. 비밀번호는 이미 있던 Swarm secret `redis_password`를 그대로 재사용
+#      (backend/stack.yml의 REDIS_PASSWORD도 같은 시크릿이라 비밀번호 값 자체는 안 바뀜)
+#
+# 배포(manager1에서): docker stack deploy --with-registry-auth -c stack-redis.yml redis
+#
+# 전환 순서 (README 참고):
+#   1. 이 스택 배포 → DBSIZE로 기존 23개 키 그대로 들어왔는지 확인
+#   2. backend/stack.yml의 REDIS_HOST를 192.168.0.228 → redis(서비스 이름)로 변경, db_net 경유로 접속
+#   3. 백엔드 재배포 후 로그인/세션 end-to-end 확인
+#   4. 문제 없으면 worker6의 systemd redis-server 중지·비활성화(sudo 필요, 사용자가 직접 실행)
+
+services:
+  redis:
+    image: 192.168.0.224/base/redis:1.0
+    hostname: redis
+    command:
+      - sh
+      - -c
+      - 'exec redis-server --requirepass "$$(cat /run/secrets/redis_password)" --maxmemory 192mb --maxmemory-policy volatile-lru --appendonly yes --bind 0.0.0.0'
+      # [2026-12-17 주의] 최초 1회는 appendonly yes로 바로 켜면 AOF 파일이 없어서 dump.rdb를 무시하고
+      # 빈 상태로 시작하는 버그가 있었음(appendonlydir이 비어있는 채로 새로 만들어짐, 게다가 그 상태에서
+      # 컨테이너를 내리면 SIGTERM 시점의(비어있는) SAVE가 dump.rdb를 덮어써서 원본 백업까지 날아갈 뻔함).
+      # 해결: appendonly no로 한 번 띄워 RDB를 로드 → CONFIG SET appendonly yes + BGREWRITEAOF로 AOF를
+      # 라이브로 만든 뒤에야 이 설정(yes)으로 되돌림 — 지금은 appendonlydir에 유효한 데이터가 있어 안전.
+    secrets:
+      - redis_password
+    volumes:
+      - redis-data:/data
+    # [2026-12-17 시도했다가 되돌림] ports: mode: host로 6379를 게시해 youtube-collector cron(worker2, 호스트
+    # 프로세스라 db_net에 직접 못 붙음)이 IP로 붙게 하려 했으나, 이 클러스터에서는 mode:host 게시가 실제로
+    # 동작하지 않는다(MariaDB 3306과 같은 문제 — worker6 자기 자신에서도 127.0.0.1:6379가 안 열림, 원인 미상).
+    # 대신 youtube-collector 쪽에서 db_net에 1회용 컨테이너(redis-cli)로 붙어 SET하는 방식으로 우회함
+    # (db_net이 --internal --attachable라 이게 가능하다). infra/swarm/README.md에도 같은 제약 기록돼 있음.
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli -a \"$$(cat /run/secrets/redis_password)\" --no-auth-warning ping | grep -q PONG"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 20s
+    networks:
+      - db_net
+    deploy:
+      mode: replicated
+      replicas: 1
+      placement:
+        constraints:
+          - node.hostname == worker6   # 기존 데이터 볼륨이 이 노드에 있음(위 주석 2번)
+      resources:
+        limits:
+          memory: 320M                 # maxmemory 192mb + AOF/오버헤드 여유
+      restart_policy:
+        condition: any
+        delay: 5s
+
+secrets:
+  redis_password:
+    external: true
+
+volumes:
+  redis-data:
+    external: true
+    name: redis_redis-data
+
+networks:
+  db_net:
+    external: true

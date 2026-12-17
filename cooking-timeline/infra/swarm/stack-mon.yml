@@ -1,0 +1,221 @@
+# 요리조리 모니터링 스택 (worker3, 192.168.0.223)  — docker stack deploy 용
+# 기준: 2026-12-17 서버의 실제 compose 3개를 하나로 합침
+#   /home/kevin/project/monitoring/server/docker-compose.yml  (prometheus, alertmanager, loki, grafana, tempo)
+#   /home/kevin/project/kibana/docker-compose.yml             (kibana, 12-16 에 9.5.8 로 올린 판)
+#   /home/kevin/project/ai-diagnosis/docker-compose.yml       (ai-diagnosis)
+# 배포(매니저에서):  docker stack deploy --with-registry-auth -c stack-mon.yml mon
+# 먼저 할 것: secrets-create.sh 의 secret 3개 생성, worker3 의 기존 compose 3개 내리기(README 4번).
+# 서비스끼리는 지금처럼 이름(prometheus, loki, tempo, alertmanager, ai-diagnosis)으로 서로 찾는다. 설정 파일은 고치지 않아도 된다.
+version: "3.8"
+
+services:
+  prometheus:
+    image: 192.168.0.224/base/prometheus:1.0        # [변경] prom/prometheus:v3.16.0 → Harbor 이름
+    environment:
+      - TZ=Asia/Seoul
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --storage.tsdb.retention.time=30d
+      - --web.enable-remote-write-receiver
+    volumes:                                        # [변경] 상대경로 → 절대경로
+      - /home/kevin/project/monitoring/server/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - /home/kevin/project/monitoring/server/prometheus/rules.yml:/etc/prometheus/rules.yml:ro
+      - prometheus-data:/prometheus
+    ports:
+      - target: 9090
+        published: 9090
+        protocol: tcp
+        mode: host                                  # [변경] 지금처럼 worker3 의 포트만 연다. Alloy 9대가 192.168.0.223:9090 으로 보낸다
+    networks: [mon_net]
+    deploy: &on_worker3
+      mode: replicated
+      replicas: 1
+      placement:
+        constraints:
+          - node.hostname == worker3                # 배치: worker3 고정 (노드 라벨로는 tier=mon)
+      restart_policy:
+        condition: any                              # [변경] restart: always → deploy.restart_policy
+        delay: 5s
+
+  alertmanager:
+    image: 192.168.0.224/base/alertmanager:1.0      # [변경] prom/alertmanager:v0.35.1 → Harbor 이름
+    user: "1000:1000"
+    environment:
+      - TZ=Asia/Seoul
+    command:
+      - --config.file=/etc/alertmanager/alertmanager.yml
+      - --storage.path=/alertmanager
+      - --web.external-url=http://192.168.0.223:9093
+    secrets:
+      - slack_webhook_url                           # [변경] 파일 bind mount → secret. 컨테이너 안 경로는 그대로 /run/secrets/slack_webhook_url
+    volumes:
+      - /home/kevin/project/monitoring/server/alertmanager/alertmanager.yml:/etc/alertmanager/alertmanager.yml:ro
+      - /home/kevin/project/monitoring/server/alertmanager/data:/alertmanager
+    ports:
+      - target: 9093
+        published: 9093
+        protocol: tcp
+        mode: host
+    networks: [mon_net]
+    deploy: *on_worker3
+
+  loki:
+    image: 192.168.0.224/base/loki:1.0              # [변경] grafana/loki:3.7.11 → Harbor 이름
+    environment:
+      - TZ=Asia/Seoul
+    command:
+      - -config.file=/etc/loki/local-config.yaml
+    volumes:
+      - loki-data:/loki
+    ports:
+      - target: 3100
+        published: 3100
+        protocol: tcp
+        mode: host
+    networks: [mon_net]
+    deploy: *on_worker3
+
+  grafana:
+    image: 192.168.0.224/base/grafana:1.0           # [변경] grafana/grafana:13.3.2 → Harbor 이름
+    # [변경] 기존: 환경변수 ES_GRAFANA_PW=${ES_GRAFANA_PW}(.env)
+    #        datasources.yml 이 $ES_GRAFANA_PW 를 읽으므로, 시작할 때 secret 파일을 읽어 환경변수로 넘긴다(/run.sh 는 이미지의 원래 시작 명령).
+    entrypoint:
+      - sh
+      - -c
+      - 'export ES_GRAFANA_PW="$$(cat /run/secrets/es_grafana_pw)"; exec /run.sh'
+    environment:
+      - TZ=Asia/Seoul
+      - GF_AUTH_ANONYMOUS_ENABLED=true
+      - GF_AUTH_ANONYMOUS_ORG_ROLE=Viewer
+      - GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH=/var/lib/grafana/dashboards/yorijori-overview.json
+    secrets:
+      - es_grafana_pw
+    volumes:
+      - /home/kevin/project/monitoring/server/grafana/provisioning:/etc/grafana/provisioning:ro
+      - /home/kevin/project/monitoring/server/grafana/certs:/etc/grafana/certs:ro
+      - /home/kevin/project/monitoring/server/grafana/dashboards:/var/lib/grafana/dashboards:ro
+      - grafana-data:/var/lib/grafana
+    ports:
+      - target: 3000
+        published: 3000
+        protocol: tcp
+        mode: host
+    networks: [mon_net]
+    # [변경] depends_on(prometheus, loki) 삭제: stack 은 depends_on 을 무시한다. Grafana 는 순서와 상관없이 뜬다.
+    deploy: *on_worker3
+
+  tempo:
+    image: 192.168.0.224/base/tempo:1.0             # [변경] grafana/tempo:2.10.10 → Harbor 이름
+    environment:
+      - TZ=Asia/Seoul
+    command:
+      - -config.file=/etc/tempo.yaml
+    volumes:
+      - /home/kevin/project/monitoring/server/tempo/tempo.yaml:/etc/tempo.yaml:ro
+      - tempo-data:/var/tempo
+    ports:
+      - target: 3200
+        published: 3200
+        protocol: tcp
+        mode: host
+      - target: 4317
+        published: 4317
+        protocol: tcp
+        mode: host                                  # worker2 Alloy 가 192.168.0.223:4317 로 추적을 보낸다
+    networks: [mon_net]
+    deploy:
+      mode: replicated
+      replicas: 1
+      placement:
+        constraints:
+          - node.hostname == worker3
+      resources:
+        limits:
+          memory: 1G                                # [변경] mem_limit: 1g → deploy.resources
+      restart_policy:
+        condition: any
+        delay: 5s
+
+  kibana:
+    image: 192.168.0.224/base/kibana:1.1            # [변경] docker.elastic.co/kibana/kibana:9.5.8 → Harbor 이름(12-16에 올린 것)
+    environment:
+      - TZ=Asia/Seoul
+    volumes:
+      # kibana.yml 에 ES 서비스 토큰이 들어 있다(worker3 에만 있는 권한 600 파일). 파일째 그대로 붙인다.
+      - /home/kevin/project/kibana/kibana.yml:/usr/share/kibana/config/kibana.yml:ro
+      - /home/kevin/project/kibana/http_ca.crt:/usr/share/kibana/config/http_ca.crt:ro
+      - kibana-data:/usr/share/kibana/data
+    ports:
+      - target: 5601
+        published: 5601
+        protocol: tcp
+        mode: host
+    networks: [mon_net]
+    deploy:
+      mode: replicated
+      replicas: 1
+      placement:
+        constraints:
+          - node.hostname == worker3
+      resources:
+        limits:
+          memory: 1G
+      restart_policy:
+        condition: any
+        delay: 5s
+
+  ai-diagnosis:
+    image: 192.168.0.224/app/ai-diagnosis:1.0       # [변경] build: . 삭제(stack 미지원). Harbor 에 올려 둔 이미지를 쓴다
+    user: "1000:1000"
+    # [변경] 기존: env_file(.env) 로 ANTHROPIC_API_KEY, CLAUDE_MODEL 을 읽음
+    #        API 키는 secret 파일에서 읽어 환경변수로 넘기고(app.py 는 고치지 않음), 모델 이름은 아래 environment 에 직접 적었다.
+    entrypoint:
+      - sh
+      - -c
+      - 'export ANTHROPIC_API_KEY="$$(cat /run/secrets/anthropic_api_key)"; exec python -u app.py'
+    environment:
+      - TZ=Asia/Seoul
+      - PROMETHEUS_URL=http://prometheus:9090
+      - LOKI_URL=http://loki:3100
+      - SLACK_ENABLED=true
+      - CLAUDE_MODEL=claude-sonnet-5-5
+    secrets:
+      - anthropic_api_key
+      - slack_webhook_url                           # [변경] ../monitoring/server/secrets 파일 bind mount → secret(경로 동일)
+    volumes:
+      - /home/kevin/project/ai-diagnosis/data:/data
+    # [변경] ports "127.0.0.1:8085:8080" 삭제: stack 은 특정 IP 에만 여는 포트를 지원하지 않는다.
+    #        Alertmanager 는 같은 네트워크에서 http://ai-diagnosis:8080 으로 부르므로 동작에는 필요 없다(서버 안 시험용이었음).
+    networks: [mon_net]                             # [변경] external 네트워크 monitoring_default → mon_net (같은 스택이라 이름으로 찾음)
+    deploy: *on_worker3
+
+secrets:                                            # 전부 미리 만들어 둔 것을 쓴다(secrets-create.sh)
+  slack_webhook_url:
+    external: true
+  es_grafana_pw:
+    external: true
+  anthropic_api_key:
+    external: true
+
+volumes:
+  # [변경] worker3 에 이미 있는 볼륨을 그대로 쓰도록 이름을 고정했다(수치 30일분, 로그, 대시보드 설정, 추적 보존).
+  prometheus-data:
+    external: true
+    name: monitoring_prometheus-data
+  loki-data:
+    external: true
+    name: monitoring_loki-data
+  grafana-data:
+    external: true
+    name: monitoring_grafana-data
+  tempo-data:
+    external: true
+    name: monitoring_tempo-data
+  kibana-data:
+    external: true
+    name: kibana_kibana-data
+
+networks:
+  mon_net:
+    external: true                                  # 매니저에 이미 있는 overlay (10.10.50.0/24)

@@ -1,0 +1,23 @@
+services:
+  crawler:
+    build:
+      context: .
+      args:
+        EXTRAS: "0"          # 몽고/카프카로 보낼 때는 "1"
+    image: recipe-crawler:latest   # Harbor에 올릴 때: harbor.example.local/omm/recipe-crawler:1.0
+    command: ["all"]               # 전체 수집이 끝나면 이어서 신규 감시
+    env_file: .env
+    volumes:
+      - crawler-data:/data
+    restart: unless-stopped
+    stop_grace_period: 30s
+    deploy:                        # docker stack deploy(스웜)에서 쓰는 항목
+      replicas: 1                  # 반드시 1개: 2개 이상이면 같은 글을 중복 수집합니다
+      restart_policy:
+        condition: any
+      resources:
+        limits:
+          memory: 512M
+
+volumes:
+  crawler-data:

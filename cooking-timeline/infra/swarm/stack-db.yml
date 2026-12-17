@@ -1,0 +1,176 @@
+# 요리조리 DB 스택 (MariaDB 2대 + MaxScale)  — docker stack deploy 용
+# 기준: 2026-12-17 서버의 실제 compose
+#   worker4·worker5  /home/kevin/project/mariadb/docker-compose.yml  (mariadb1, mariadb2)
+#   worker2          /home/kevin/project/mariadb/docker-compose.yml  (maxscale, 12-16 UBI 이미지로 교체된 판)
+# 배포(매니저에서):  docker stack deploy --with-registry-auth -c stack-db.yml db
+# 먼저 할 것: secrets-create.sh 의 secret 4개 생성, 그리고 해당 서버의 기존 compose 컨테이너 내리기(README 4번).
+#             기존 컨테이너가 떠 있는 채로 배포하면 3306 포트가 겹치고, 같은 data 폴더를 두 MariaDB 가 열어 데이터가 깨질 수 있다.
+version: "3.8"
+
+services:
+  # ───────── MariaDB 1 (worker4, 192.168.0.226) ─────────
+  mariadb1:
+    image: 192.168.0.224/base/mariadb:1.0          # [변경] mariadb:12.3 → Harbor 이름(같은 이미지를 12-15에 올린 것)
+    hostname: mariadb1                              # [변경] container_name 삭제(stack 미지원). hostname 은 그대로 유지
+    command: --server-id=1                          # [변경] .env 의 SERVER_ID 대신 값을 직접 적음
+    environment:
+      TZ: Asia/Seoul
+      MARIADB_ROOT_PASSWORD_FILE: /run/secrets/db_root_pw   # [변경] MARIADB_ROOT_PASSWORD(.env) → secret 파일
+      MARIADB_ROOT_HOST: localhost
+      # [변경] DB_REPL_PW, DB_APP_PW, DB_MAXSCALE_PW, DB_EXPORTER_PW, DB_RO_PW 환경변수는 뺐다.
+      #        이 값들은 data 폴더가 비어 있을 때 init/01_users.sh 가 한 번만 쓰는데, 지금은 data 가 이미 있어 실행되지 않는다.
+    secrets:
+      - db_root_pw
+      - db_backup_pw                                # backup.sh 가 컨테이너 안에서 읽는다(README 5번의 backup.sh 수정 필요)
+    volumes:                                        # [변경] 상대경로(./data) → 절대경로. 서버의 기존 폴더를 그대로 쓴다
+      - /home/kevin/project/mariadb/data:/var/lib/mysql
+      - /home/kevin/project/mariadb/conf:/etc/mysql/conf.d:ro
+      - /home/kevin/project/mariadb/init:/docker-entrypoint-initdb.d:ro
+      - /home/kevin/project/mariadb/backup:/backup
+      - /home/kevin/project/mariadb/load:/load:ro
+      - /etc/localtime:/etc/localtime:ro
+    ports:
+      - target: 3306
+        published: 3306
+        protocol: tcp
+        mode: host                                  # [변경] 지금처럼 이 서버의 3306 만 연다(routing mesh 를 쓰지 않음)
+    healthcheck:
+      test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 60s
+    stop_grace_period: 1m                           # [추가] DB 가 정상 종료할 시간을 준다(기본 10초)
+    networks:
+      - db_net                                      # [변경] compose 의 bridge(172.31.36.0/24) → 이미 있는 overlay db_net
+    deploy:
+      mode: replicated
+      replicas: 1
+      placement:
+        constraints:
+          - node.hostname == worker4                # 배치: worker4 고정 (노드 라벨로는 tier=db1)
+      resources:
+        limits:
+          memory: 1536M                             # [변경] mem_limit: 1536m → deploy.resources
+      restart_policy:
+        condition: any                              # [변경] restart: always → deploy.restart_policy
+        delay: 5s
+      update_config:
+        order: stop-first                           # 같은 data 폴더를 두 컨테이너가 동시에 열지 않게 한다
+
+  # ───────── MariaDB 2 (worker5, 192.168.0.227) ─────────
+  mariadb2:
+    image: 192.168.0.224/base/mariadb:1.0
+    hostname: mariadb2
+    command: --server-id=2
+    environment:
+      TZ: Asia/Seoul
+      MARIADB_ROOT_PASSWORD_FILE: /run/secrets/db_root_pw
+      MARIADB_ROOT_HOST: localhost
+    secrets:
+      - db_root_pw
+      - db_backup_pw
+    volumes:
+      - /home/kevin/project/mariadb/data:/var/lib/mysql
+      - /home/kevin/project/mariadb/conf:/etc/mysql/conf.d:ro
+      - /home/kevin/project/mariadb/init:/docker-entrypoint-initdb.d:ro
+      - /home/kevin/project/mariadb/backup:/backup
+      - /home/kevin/project/mariadb/load:/load:ro
+      - /etc/localtime:/etc/localtime:ro
+    ports:
+      - target: 3306
+        published: 3306
+        protocol: tcp
+        mode: host
+    healthcheck:
+      test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 60s
+    stop_grace_period: 1m
+    networks:
+      - db_net
+    deploy:
+      mode: replicated
+      replicas: 1
+      placement:
+        constraints:
+          - node.hostname == worker5                # 배치: worker5 고정 (노드 라벨로는 tier=db2)
+      resources:
+        limits:
+          memory: 1536M
+      restart_policy:
+        condition: any
+        delay: 5s
+      update_config:
+        order: stop-first
+
+  # ───────── MaxScale (worker2, 192.168.0.222) ─────────
+  maxscale:
+    image: 192.168.0.224/base/maxscale:1.1          # [변경] mariadb/maxscale:24.02.9-ubi-2 → Harbor 이름(12-16에 올린 것)
+    hostname: mxs1                                  # 주의: hostname 을 maxscale 로 두면 안 된다(기존 주석 그대로)
+    # [변경] 기존: entrypoint ["maxscale","--nodaemon","--log=file"] + 환경변수 MAXSCALE_PW, REPL_PW(.env)
+    #        maxscale.cnf 가 $MAXSCALE_PW, $REPL_PW 를 환경변수로 읽으므로, 시작할 때 secret 파일을 읽어 환경변수로 넘긴다.
+    #        maxscale.cnf 는 고치지 않아도 된다. ($$ 는 stack 파일에서 $ 한 글자를 뜻한다)
+    entrypoint:
+      - sh
+      - -c
+      - 'export MAXSCALE_PW="$$(cat /run/secrets/db_maxscale_pw)" REPL_PW="$$(cat /run/secrets/db_repl_pw)"; exec maxscale --nodaemon --log=file'
+    environment:
+      TZ: ":/etc/localtime"
+    secrets:
+      - db_maxscale_pw
+      - db_repl_pw
+    volumes:
+      - /home/kevin/project/mariadb/maxscale.cnf:/etc/maxscale.cnf:ro   # [변경] 상대경로 → 절대경로
+      - maxscale-data:/var/lib/maxscale
+      - maxscale-log:/var/log/maxscale
+      - /etc/localtime:/etc/localtime:ro
+    ports:
+      - target: 3306
+        published: 3306
+        protocol: tcp
+        mode: host
+      - target: 8989
+        published: 8989
+        protocol: tcp
+        mode: host
+    networks:
+      - db_net
+    deploy:
+      mode: replicated
+      replicas: 1
+      placement:
+        constraints:
+          - node.hostname == worker2                # 배치: worker2 고정 (노드 라벨로는 lb=standby, tier=app)
+      resources:
+        limits:
+          memory: 512M
+      restart_policy:
+        condition: any
+        delay: 5s
+
+secrets:                                            # 전부 미리 만들어 둔 것을 쓴다(secrets-create.sh)
+  db_root_pw:
+    external: true
+  db_backup_pw:
+    external: true
+  db_maxscale_pw:
+    external: true
+  db_repl_pw:
+    external: true
+
+volumes:
+  # [변경] stack 은 볼륨 이름 앞에 스택 이름을 붙여 새 빈 볼륨을 만든다.
+  #        worker2 에 이미 있는 볼륨을 그대로 쓰도록 이름을 고정했다(관리자 계정, 승격 기록, Alloy 가 읽는 로그 경로 유지).
+  maxscale-data:
+    external: true
+    name: maxscale_maxscale-data
+  maxscale-log:
+    external: true
+    name: maxscale_maxscale-log
+
+networks:
+  db_net:
+    external: true                                  # 매니저에 이미 있는 overlay (10.10.30.0/24)

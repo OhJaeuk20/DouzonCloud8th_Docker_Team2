@@ -1,0 +1,153 @@
+# 전 스택 담당자의 작업 기록 (2026-12-17 전달본, 비밀번호는 <팀 공용 비밀번호>로 바꿔서 저장)
+# 원본은 사용자 PC에 있음. 이 파일은 참고용 기록이며 그대로 실행하지 말 것(이미 실행한 것들).
+# 정리: manager1에서 시크릿 21개 생성, db_net(--attachable 추가, internal 유지)·mon_net(internal 해제) 재생성,
+#       monstache_config 2줄 교정, 기존 compose haproxy 정지 절차. 실제 docker stack deploy는 이 기록에 없음.
+
+작업한 부분
+
+# worker1(.221)에서 manager1(.220)으로 인증서 복사 후 Secret 등록
+ssh -t kevin@192.168.0.221 "sudo tar -czf /tmp/front_sec.tar.gz -C /opt/haproxy certs/service.pem stats.pem && sudo chown kevin:kevin /tmp/front_sec.tar.gz"
+scp kevin@192.168.0.221:/tmp/front_sec.tar.gz /tmp/
+mkdir -p /tmp/front_sec && tar -xzf /tmp/front_sec.tar.gz -C /tmp/front_sec
+docker secret create front_service_pem /tmp/front_sec/certs/service.pem
+docker secret create front_stats_pem /tmp/front_sec/stats.pem
+rm -rf /tmp/front_sec /tmp/front_sec.tar.gz
+
+현재 mon_net이 --internal(외부 인터넷 완전 차단)로 만들어져 있는데, stack-mon.yml의 alertmanager와 ai-diagnosis는 mon_net 하나만 연결되어 있습니다.
+
+docker network rm mon_net
+docker network create --driver overlay --attachable \
+  --subnet 10.10.50.0/24 --gateway 10.10.50.1 mon_net
+  
+  
+  2.2. manager1에 be_service_pem Secret 등록:worker2 → manager1(192.168.0.220) 순서로 실행.worker2의 /opt/haproxy-be/certs/service.pem 파일을 manager1으로 복사해 be_service_pem 시크릿을 생성하고 임시 파일을 즉시 삭제합니다
+  
+  # [1] worker2(192.168.0.222)에서 실행: 인증서 전송
+sudo tar -czf /tmp/be_cert.tar.gz -C /opt/haproxy-be/certs service.pem
+sudo chown kevin:kevin /tmp/be_cert.tar.gz
+scp /tmp/be_cert.tar.gz kevin@192.168.0.220:/tmp/
+rm -f /tmp/be_cert.tar.gz
+
+# [2] manager1(192.168.0.220)에서 실행: Secret 등록 및 임시 파일 삭제
+mkdir -p /tmp/be_sec && tar -xzf /tmp/be_cert.tar.gz -C /tmp/be_sec
+docker secret create be_service_pem /tmp/be_sec/service.pem
+rm -rf /tmp/be_sec /tmp/be_cert.tar.gz
+
+
+# [1] worker2(192.168.0.222)에서 기존 Compose haproxy-be 중지
+cd /opt/haproxy-be && docker compose down 2>/dev/null || true
+
+
+배포 직전 기존 Compose 컨테이너 정리 (worker1, worker2에서 실행)
+
+worker1 (192.168.0.221)에서 실행
+docker stop haproxy-front
+
+worker2 (192.168.0.222)에서 실행:
+docker stop haproxy-front
+
+포트 해제 및 Keepalived 유지 확인 (worker1, worker2 공통):
+
+sudo ss -tlnp | grep -E ":(80|443|8080|8404|8405|8406)\b" || echo "PORTS_FREE"
+systemctl is-active keepalived
+
+
+db_net에 --attachable 옵션 누락
+
+docker network rm db_net
+docker network create --driver overlay --internal --attachable \
+  --subnet 10.10.30.0/24 --gateway 10.10.30.1 db_net
+  
+  
+  
+# 공통 추출 함수 (개행·따옴표 제거 후 Secret 생성)
+pull_env() {
+  local host="$1" file="$2" key="$3" sec="$4"
+  ssh "kevin@${host}" "grep '^${key}=' ${file} | cut -d= -f2- | tr -d '\r\n\"'" | \
+    docker secret create "$sec" -
+}
+
+# 1) 구본겸 파트 (1개)
+printf '%s' '<팀 공용 비밀번호>' | docker secret create mongo_writer_password -
+
+# 2) 오재욱 파트 (4개 - worker2 backend/.env)
+pull_env 192.168.0.222 "/home/kevin/Project/cooking-timeline/backend/.env" "MARIADB_PASSWORD" "mariadb_password"
+pull_env 192.168.0.222 "/home/kevin/Project/cooking-timeline/backend/.env" "REDIS_PASSWORD" "redis_password"
+pull_env 192.168.0.222 "/home/kevin/Project/cooking-timeline/backend/.env" "ES_PASSWORD" "es_password"
+pull_env 192.168.0.222 "/home/kevin/Project/cooking-timeline/backend/.env" "KAKAO_REST_API_KEY" "kakao_rest_api_key"
+
+# 3) 황시영 파트 (8개 - worker4, worker2, worker3)
+pull_env 192.168.0.226 "~/project/mariadb/.env" "DB_ROOT_PW" "db_root_pw"
+pull_env 192.168.0.226 "~/project/mariadb/.env" "DB_BACKUP_PW" "db_backup_pw"
+pull_env 192.168.0.222 "~/project/mariadb/.env" "DB_REPL_PW" "db_repl_pw"
+pull_env 192.168.0.222 "~/project/mariadb/.env" "DB_MAXSCALE_PW" "db_maxscale_pw"
+pull_env 192.168.0.226 "~/project/monitoring/agent/.env" "DB_EXPORTER_PW" "db_exporter_pw"
+pull_env 192.168.0.223 "~/project/monitoring/server/.env" "ES_GRAFANA_PW" "es_grafana_pw"
+pull_env 192.168.0.223 "~/project/ai-diagnosis/.env" "ANTHROPIC_API_KEY" "anthropic_api_key"
+ssh kevin@192.168.0.223 "tr -d '\r\n' < ~/project/monitoring/server/secrets/slack_webhook_url" | \
+  docker secret create slack_webhook_url -
+
+
+# 1) mongo_keyfile: worker4의 기존 MongoDB 키파일 원격 추출 후 등록
+ssh kevin@192.168.0.226 "cat ~/Project/yorijori-mongo/mongo-keyfile" | \
+  docker secret create mongo_keyfile -
+
+# 2) es_elastic_password: 새 ES용 관리자 비밀번호(팀 공용 <팀 공용 비밀번호>) 자동 등록
+printf '%s' '<팀 공용 비밀번호>' | docker secret create es_elastic_password -
+
+# 3) monstache_config: worker6의 기존 monstache 설정에서 주소를 Swarm 서비스명으로 치환해 등록
+ssh kevin@192.168.0.228 "cat ~/Project/monstache/monstache.config.toml 2>/dev/null || cat /opt/monstache/monstache.config.toml" | \
+  sed -e 's|192\.168\.0\.226:2701[789]|mongo1:27017,mongo2:27017,mongo3:27017|g' \
+      -e 's|https\?://192\.168\.0\.228:9200|http://elasticsearch:9200|g' | \
+  docker secret create monstache_config -
+
+# 4) front_tls_crt / front_tls_key: worker1의 기존 Nginx 인증서·개인키 원격 추출 후 등록
+ssh kevin@192.168.0.221 "sudo cat /etc/nginx/certs/yorijori-front.crt 2>/dev/null || sudo cat /etc/letsencrypt/live/yorijori.kro.kr/fullchain.pem" | \
+  docker secret create front_tls_crt -
+ssh kevin@192.168.0.221 "sudo cat /etc/nginx/certs/yorijori-front.key 2>/dev/null || sudo cat /etc/letsencrypt/live/yorijori.kro.kr/privkey.pem" | \
+  docker secret create front_tls_key -
+
+# 등록 확인
+docker secret ls | grep -E "mongo_keyfile|es_elastic_password|monstache_config|front_tls_"
+
+# 에러 발생해서 2개만 등록됨 es_elastic_password, mongo_keyfile 3개 추가 등록 필요
+
+# 1) worker1에서 인증서·키 파일을 /tmp로 복사 (worker1의 sudo 비밀번호 입력)
+ssh -t kevin@192.168.0.221 '
+  CRT=$(sudo grep -rhE "^\s*ssl_certificate\s+" /etc/nginx/ 2>/dev/null | awk "{print \$2}" | tr -d ";" | head -n 1)
+  KEY=$(sudo grep -rhE "^\s*ssl_certificate_key\s+" /etc/nginx/ 2>/dev/null | awk "{print \$2}" | tr -d ";" | head -n 1)
+  echo "CRT=$CRT / KEY=$KEY"
+  sudo cp "$CRT" /tmp/yorijori-front.crt && sudo cp "$KEY" /tmp/yorijori-front.key
+  sudo chown kevin:kevin /tmp/yorijori-front.crt /tmp/yorijori-front.key
+'
+
+# 2) manager1으로 가져와 Secret 생성 후 임시 파일 즉시 삭제
+scp kevin@192.168.0.221:/tmp/yorijori-front.crt kevin@192.168.0.221:/tmp/yorijori-front.key /tmp/
+ssh kevin@192.168.0.221 'rm -f /tmp/yorijori-front.crt /tmp/yorijori-front.key'
+
+docker secret create front_tls_crt /tmp/yorijori-front.crt
+docker secret create front_tls_key /tmp/yorijori-front.key
+rm -f /tmp/yorijori-front.crt /tmp/yorijori-front.key
+
+발견된 monstache_config 수정 필요 항목 2가지
+directConnection=true → replicaSet=rs-yorijori 변경: MongoDB 드라이버는 호스트가 3개(mongo1,mongo2,mongo3)일 때 directConnection=true가 있으면 연결을 거부합니다.
+
+elasticsearch-pem-file 주석 처리: Swarm 내부 ES는 HTTP(http://elasticsearch:9200)를 사용하며, 호스트 경로(/home/kevin/Project/monstache/http_ca.crt)는 컨테이너 안에 없어 기동 에러가 납니다.
+
+monstache_config 삭제 후 2줄 자동 교정하여 재등록
+
+docker secret rm monstache_config
+
+ssh kevin@192.168.0.228 '
+  CFG=$(ps -ef | grep "[m]onstache" | grep -oE "/[^ ]+\.toml" | head -n 1)
+  [ -z "$CFG" ] && CFG=$(find /home/kevin /etc /opt -maxdepth 4 -iname "*monstache*.toml" 2>/dev/null | head -n 1)
+  cat "$CFG"
+' | sed -e 's|192\.168\.0\.226:2701[789]|mongo1:27017,mongo2:27017,mongo3:27017|g' \
+        -e 's|localhost:2701[789]|mongo1:27017,mongo2:27017,mongo3:27017|g' \
+        -e 's|directConnection=true|replicaSet=rs-yorijori|g' \
+        -e 's|https\?://192\.168\.0\.228:9200|http://elasticsearch:9200|g' \
+        -e 's|https\?://localhost:9200|http://elasticsearch:9200|g' \
+        -e 's|^\s*elasticsearch-pem-file|# elasticsearch-pem-file|g' | \
+  docker secret create monstache_config -
+  
+# secret 21개 manager1에 생성됨

@@ -1,0 +1,38 @@
+# w4 (192.168.0.226): MongoDB rs-yorijori (초기 primary) + MariaDB master
+services:
+  mongo:
+    image: mongo:8.0
+    container_name: mongo
+    restart: unless-stopped
+    command: ["mongod", "--replSet", "rs-yorijori", "--bind_ip_all", "--keyFile", "/etc/mongo-keyfile"]
+    environment:
+      MONGO_INITDB_ROOT_USERNAME: ${MONGO_ROOT_USER}
+      MONGO_INITDB_ROOT_PASSWORD: ${MONGO_ROOT_PASSWORD}
+    ports: ["27017:27017"]
+    volumes:
+      - mongo-data:/data/db
+      - ../mongo-keyfile:/etc/mongo-keyfile:ro
+    mem_limit: 1536m
+
+  mariadb:
+    image: mariadb:11.4
+    container_name: mariadb
+    restart: unless-stopped
+    command:
+      - --server-id=1
+      - --log-bin=mysql-bin
+      - --binlog-format=ROW
+      - --gtid-strict-mode=ON
+      - --log-slave-updates=ON
+    environment:
+      MARIADB_ROOT_PASSWORD: ${MARIADB_ROOT_PASSWORD}
+      MARIADB_DATABASE: ${MARIADB_DATABASE}
+      MARIADB_USER: ${MARIADB_USER}
+      MARIADB_PASSWORD: ${MARIADB_PASSWORD}
+    ports: ["3306:3306"]
+    volumes: [maria-data:/var/lib/mysql]
+    mem_limit: 1g
+
+volumes:
+  mongo-data:
+  maria-data:

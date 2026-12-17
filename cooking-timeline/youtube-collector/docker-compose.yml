@@ -1,0 +1,18 @@
+# 하루 1번 cron으로 실행하는 배치 작업. 상주시키지 않는다: 돌릴 때마다
+#   docker compose run --rm trending
+# 로 실행하고, 스케줄은 호스트 cron(또는 Swarm 쪽 스케줄러)이 맡는다.
+services:
+  trending:
+    build:
+      context: .
+      args:
+        EXTRAS: "0"          # Kafka로 보낼 때는 "1"
+    image: youtube-collector:latest   # Harbor에 올릴 때: ${REGISTRY}/${IMAGE_PREFIX}-youtube:${TAG}
+    command: ["trending"]
+    env_file: .env
+    volumes:
+      - collector-data:/data
+    restart: "no"
+
+volumes:
+  collector-data:

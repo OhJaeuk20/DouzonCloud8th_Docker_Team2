@@ -1,0 +1,48 @@
+# worker2 테스트용: back 5개 서비스. 접속은 http://worker2:800N/api/v1/...
+x-back: &back
+  restart: unless-stopped
+  env_file: .env
+  mem_limit: 256m
+# provenance/sbom: buildx가 자동으로 붙이는 증명서(attestation)를 꺼 둔다(Trivy 보안 스캔 대응, 12-17).
+# 이 증명서 안의 패키지 목록이 실제 설치된 것과 다르게(베이스 이미지 기준 옛 버전으로) 남아서, pip로 올린
+# setuptools·urllib3도 Trivy가 구버전(70.3.0·2.7.0 등)으로 잘못 같이 보고하던 원인이었음(실제 설치본은 정상 확인됨).
+x-build: &build
+  provenance: false
+  sbom: false
+services:
+  auth:
+    <<: *back
+    build: { <<: *build, context: ., args: { SERVICE: auth } }
+    image: ${REGISTRY:-local}/${IMAGE_PREFIX:-cooking}-auth:${TAG:-dev}
+    container_name: back-auth
+    environment: { SERVICE_NAME: auth, OTEL_SERVICE_NAME: back-auth }
+    ports: ["8001:8000"]
+  recipe:
+    <<: *back
+    build: { <<: *build, context: ., args: { SERVICE: recipe } }
+    image: ${REGISTRY:-local}/${IMAGE_PREFIX:-cooking}-recipe:${TAG:-dev}
+    container_name: back-recipe
+    environment: { SERVICE_NAME: recipe, OTEL_SERVICE_NAME: back-recipe }
+    ports: ["8002:8000"]
+    volumes: ["../youtube-collector/data:/app/trending-data:ro"]  # GET /videos/trending (TRENDING_PATH)
+  timeline:
+    <<: *back
+    build: { <<: *build, context: ., args: { SERVICE: timeline } }
+    image: ${REGISTRY:-local}/${IMAGE_PREFIX:-cooking}-timeline:${TAG:-dev}
+    container_name: back-timeline
+    environment: { SERVICE_NAME: timeline, OTEL_SERVICE_NAME: back-timeline }
+    ports: ["8003:8000"]
+  meal:
+    <<: *back
+    build: { <<: *build, context: ., args: { SERVICE: meal } }
+    image: ${REGISTRY:-local}/${IMAGE_PREFIX:-cooking}-meal:${TAG:-dev}
+    container_name: back-meal
+    environment: { SERVICE_NAME: meal, OTEL_SERVICE_NAME: back-meal }
+    ports: ["8004:8000"]
+  store:
+    <<: *back
+    build: { <<: *build, context: ., args: { SERVICE: store } }
+    image: ${REGISTRY:-local}/${IMAGE_PREFIX:-cooking}-store:${TAG:-dev}
+    container_name: back-store
+    environment: { SERVICE_NAME: store, OTEL_SERVICE_NAME: back-store }
+    ports: ["8005:8000"]

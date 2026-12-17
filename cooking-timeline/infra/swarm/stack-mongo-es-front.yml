@@ -1,0 +1,362 @@
+# [본겸에게] 이 txt 내용을 그대로 stack.yml 로 저장하면 됨 (설명은 전부 # 주석이라 지우지 않아도 됨)
+#   비밀번호 값은 없음. secret 5개는 배포 전에 김진형과 같이 등록
+#   네트워크: frontend 는 front_net, 나머지는 db_net. 둘 다 먼저 만들어져 있어야 함
+#   db_net 은 --attachable 도 필요함 (없으면 매일 03:00 몽고 백업 컨테이너가 못 붙음)
+#   프론트 시험 포트 18443. HAProxy 는 tasks.frontend:8443 (https, ssl verify none) 으로 연결
+#   주석에 나오는 README.md, init-es-swarm.sh 는 김진형_stack_공유.zip 안에 있음
+#
+# 요리조리 스웜 스택 조각 : 몽고 3대 + Elasticsearch + Monstache + 프론트 (담당: 김진형)
+# 데이터가 흐르는 길: 몽고(원본 레시피) → Monstache(복사 담당) → Elasticsearch(검색) / 프론트는 화면만 담당
+# 배포: docker stack deploy --with-registry-auth -c stack.yml yorijori
+#   값은 ${이름:-기본값} 으로 적어서 .env 없이도 배포됨. 비밀번호는 이 파일에 없고 secret 이름만 있음
+#
+# 켜는 순서 (몽고와 Monstache 는 처음에 0개. 자세한 명령은 README.md)
+#   1) secret 5개를 먼저 만듦: mongo_keyfile, es_elastic_password, monstache_config, front_tls_crt, front_tls_key
+#   2) 배포 → ES 1개, frontend 2개만 켜짐
+#   3) worker6 에서 init-es-swarm.sh 로 ES 계정과 색인 틀을 넣음
+#   4) worker4 의 옛 몽고를 끄고 볼륨을 worker5 · 6 에 복사한 뒤 MONGO_REPLICAS=1 로 다시 배포
+#      옛 몽고가 켜진 채로 1 로 하면 안 됨 (같은 데이터를 두 몽고가 열게 됨)
+#   5) 몽고가 정상이면 MONSTACHE_REPLICAS=1 로 다시 배포 → 레시피가 ES 로 복사됨
+#   6) 다 켜졌으면 이 파일의 기본값 0 두 개(MONGO_REPLICAS, MONSTACHE_REPLICAS)를 1 로 고침
+#      안 고치면 다음에 값 없이 배포할 때 몽고가 다시 0개로 꺼짐
+#      → [2026-12-17 완료] 몽고·Monstache 다 정상 동작 확인(데이터 이전·재시작 안정성까지 검증됨).
+#        기본값을 1로 고쳐서, 값 없이 배포해도(예: 전체 재시작) 조용히 꺼지지 않게 함.
+#
+# 팀 배치 계획(12/16)에 맞춤. 서버는 이름 대신 라벨로 고름 → 라벨은 매니저가 먼저 붙여야 함 (안 붙이면 아무 데도 안 켜짐)
+#   tier=app : worker1 · 2 → frontend 2개      tier=db1 : worker4 → mongo1
+#   tier=db2 : worker5 → mongo2 (PRIMARY)      tier=db3 : worker6 → mongo3, elasticsearch, monstache
+# [팀] 표시 = 팀이 정할 값
+#
+# compose(서버 1대) 때와 다른 것
+#   container_name → 없음. 스웜이 이름을 붙임. 다른 서비스는 서비스 이름(mongo1, elasticsearch)으로 부름
+#   .env 의 비밀번호 → secrets. 매니저가 암호화해 보관하고, 컨테이너 안에서는 /run/secrets/ 의 파일로 보임
+#   bridge 네트워크 → overlay 네트워크. 서로 다른 서버의 컨테이너도 이름으로 통신
+#   mem_limit · restart → deploy 아래로 이동
+#   security_opt(no-new-privileges) → 일부러 안 적음. 스웜은 이 줄을 읽지 않고 무시함 (Ignoring unsupported options: security_opt)
+#     대신 6개 전부 root 가 아닌 계정으로 켜고, 리눅스 특수 권한을 전부 뺌 (cap_drop: ALL)
+
+# ---------- 여러 서비스가 똑같이 쓰는 덩어리 (아래에서 *이름 으로 불러 씀) ----------
+# 로그 파일이 디스크를 채우지 않게 10MB 3개까지만 보관
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
+# 시간을 한국 시각으로 맞추는 파일 2개. 노드의 파일을 읽기 전용으로 연결
+x-tz-volumes:
+  - &tz-local /etc/localtime:/etc/localtime:ro
+  # ES · Monstache 이미지에는 시간대 사전이 없어서 서울 파일 1개를 직접 넣어 줌
+  - &tz-seoul /usr/share/zoneinfo/Asia/Seoul:/usr/share/zoneinfo/Asia/Seoul:ro
+
+# 몽고 3대가 똑같이 쓰는 설정
+x-mongo: &mongo
+  # 팀 Harbor 의 원본 (= 공식 mongo:8.0.38 그대로)
+  image: ${HARBOR:-192.168.0.224}/base/mongo:1.0
+  # root 가 아니라 mongodb 계정(uid 999)으로 실행. 지금 볼륨의 파일 주인도 999 라서 그대로 읽힘
+  user: "999:999"
+  # 복제 세트 이름, 모든 주소에서 접속 받기, 몽고끼리 서로를 확인하는 열쇠 파일(이걸 켜면 계정 검사도 켜짐)
+  command: ["mongod", "--replSet", "rs-yorijori", "--bind_ip_all", "--keyFile", "/run/secrets/mongo_keyfile"]
+  environment:
+    # 한국 시간
+    TZ: Asia/Seoul
+  secrets:
+    # 몽고는 열쇠 파일을 "주인만 읽기"가 아니면 거부함 → 주인 999, 권한 0400
+    - source: mongo_keyfile
+      target: mongo_keyfile
+      uid: "999"
+      gid: "999"
+      mode: 0400
+  networks:
+    # db_net = DB 끼리만 쓰는 네트워크. internal 이라 인터넷이나 서버 밖과 오가는 길이 없음
+    - db_net
+  # 리눅스 특수 권한을 전부 없앰 (파일 주인 바꾸기, 네트워크 설정 바꾸기 등을 못 함)
+  cap_drop:
+    - ALL
+  # 끌 때 60초까지 기다려 줌. 짧으면 메모리의 내용을 디스크에 쓰는 중에 강제로 꺼질 수 있음
+  stop_grace_period: 60s
+  healthcheck:
+    # 27017 포트가 접속을 받는지 확인. mongosh 로 확인하면 메모리를 많이 써서(상한 512MB) 일부러 가벼운 방법을 씀
+    # 복제 상태(PRIMARY 1대 · SECONDARY 2대)는 이걸로 모름 → README 의 확인 명령으로 봄
+    test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/27017"]
+    interval: 15s
+    timeout: 5s
+    retries: 5
+    start_period: 60s
+  logging: *logging
+
+# 몽고 3대가 똑같이 쓰는 배포 설정
+x-mongo-deploy: &mongo-deploy
+  # 같은 볼륨을 두 컨테이너가 열면 데이터가 깨지므로 많아도 1개. 1단계에서는 0 (worker4 의 옛 몽고가 아직 켜져 있음)
+  replicas: ${MONGO_REPLICAS:-1}
+  # 이름을 물으면 중간 주소(VIP) 대신 컨테이너 주소를 바로 알려 줌. 몽고가 "이 이름이 나구나" 하고 알아보기 쉬움
+  endpoint_mode: dnsrr
+  resources:
+    limits:
+      # 메모리 상한 (지금 운영과 같은 값. 12/16 실제 사용 315~395MB)
+      memory: 512M
+  restart_policy:
+    # 죽으면 10초 뒤 다시 켬
+    condition: any
+    delay: 10s
+  update_config:
+    # 바꿀 때 옛것을 먼저 끄고 새것을 켬 (같은 볼륨을 동시에 열지 않게)
+    order: stop-first
+
+services:
+  # ================================================================ 몽고 (원본 데이터)
+  mongo1:
+    <<: *mongo
+    hostname: mongo1
+    volumes:
+      # 지금 운영 중인 1번 볼륨을 그대로 이어 씀
+      - mongo1-data:/data/db
+      - *tz-local
+    # ports 없음: 27017 을 서버 밖으로 열지 않음. 백엔드 · 컨슈머는 db_net 에서 mongo1 이름으로 부름
+    deploy:
+      <<: *mongo-deploy
+      placement:
+        constraints:
+          # worker4. 지금 운영 중인 볼륨이 있는 서버라서 그대로 이어 씀
+          - node.labels.tier == db1
+
+  mongo2:
+    <<: *mongo
+    hostname: mongo2
+    volumes:
+      - mongo2-data:/data/db
+      - *tz-local
+    # ports 없음: 27017 을 서버 밖으로 열지 않음. 백엔드 · 컨슈머는 db_net 에서 mongo2 이름으로 부름
+    deploy:
+      <<: *mongo-deploy
+      placement:
+        constraints:
+          # worker5. 팀 계획의 PRIMARY. 데이터 볼륨을 worker4 에서 먼저 복사해 와야 함 (README 3번)
+          - node.labels.tier == db2
+
+  mongo3:
+    <<: *mongo
+    hostname: mongo3
+    volumes:
+      - mongo3-data:/data/db
+      - *tz-local
+    # ports 없음: 27017 을 서버 밖으로 열지 않음. 백엔드 · 컨슈머는 db_net 에서 mongo3 이름으로 부름
+    deploy:
+      <<: *mongo-deploy
+      placement:
+        constraints:
+          # worker6. 데이터 볼륨을 worker4 에서 먼저 복사해 와야 함 (README 3번)
+          - node.labels.tier == db3
+
+  # ================================================================ Elasticsearch (검색)
+  elasticsearch:
+    # 우리 이미지 = 공식 ES 9.5.8 + 한국어 분석기 nori. 이미지 안에서 uid 1000 으로 실행됨
+    image: ${HARBOR:-192.168.0.224}/app/cooking-search:1.1
+    environment:
+      TZ: Asia/Seoul
+      # ES 1대로 실행 (다른 ES 를 찾지 않음)
+      discovery.type: single-node
+      cluster.name: yorijori-es
+      # 계정 · 비밀번호 검사 켬
+      xpack.security.enabled: "true"
+      # [팀] db_net 안의 통신은 http. https 로 정하면 true 로 바꾸고 인증서 secret 을 추가해야 함
+      xpack.security.http.ssl.enabled: "false"
+      # 관리자 비밀번호는 값이 아니라 파일 위치로 알려 줌 (docker inspect 에 비밀번호가 안 보임)
+      ELASTIC_PASSWORD_FILE: /run/secrets/es_elastic_password
+      # 자바가 쓰는 메모리. 아래 상한(2G)의 절반
+      ES_JAVA_OPTS: "-Xms1g -Xmx1g"
+    secrets:
+      # ES 도 비밀번호 파일이 "주인만 읽기"가 아니면 시작을 거부함 → 주인 1000, 권한 0400
+      - source: es_elastic_password
+        target: es_elastic_password
+        uid: "1000"
+        gid: "0"
+        mode: 0400
+    volumes:
+      # 검색 색인. docker stack rm 으로 서비스를 지워도 남음
+      - es-data:/usr/share/elasticsearch/data
+      - *tz-local
+      - *tz-seoul
+    networks:
+      - db_net
+    # ports 없음: 9200 을 서버 밖으로 열지 않음. 백엔드는 http://elasticsearch:9200 으로 부름
+    cap_drop:
+      - ALL
+    ulimits:
+      # ES 는 파일을 많이 열어서 한도를 65535 로 올림
+      nofile:
+        soft: 65535
+        hard: 65535
+    stop_grace_period: 60s
+    healthcheck:
+      # 로그인해서 상태가 green 또는 yellow 인지 확인. $$ = 컨테이너 안에서 풀리는 변수라는 표시
+      test: ["CMD-SHELL", "curl -s -u elastic:$$(cat /run/secrets/es_elastic_password) http://localhost:9200/_cluster/health | grep -qE '\"status\":\"(green|yellow)\"'"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 60s
+    logging: *logging
+    deploy:
+      replicas: 1
+      placement:
+        constraints:
+          # worker6. 색인 볼륨이 생기는 서버에 고정
+          - node.labels.tier == db3
+      resources:
+        limits:
+          memory: 2G
+          cpus: "2.0"
+      restart_policy:
+        condition: any
+        delay: 10s
+      update_config:
+        order: stop-first
+
+  # ================================================================ Monstache (몽고 → ES 복사)
+  monstache:
+    # 팀 Harbor 의 원본 (= 공식 rwynn/monstache 6.8.0 그대로)
+    image: ${HARBOR:-192.168.0.224}/base/monstache:1.0
+    # 이 이미지는 안 적으면 root 로 실행됨 → 아무 권한 없는 계정(uid 65534)으로 실행
+    user: "65534:65534"
+    # 설정 파일 위치. 비밀번호가 들어 있어서 파일 전체를 secret 으로 넣음
+    command: ["-f", "/run/secrets/monstache_config"]
+    environment:
+      TZ: Asia/Seoul
+    secrets:
+      # [2026-12-17 변경] monstache_config -> monstache_config_v2 (김진형 요청: 상태 확인용 8080 포트
+      # 여는 줄이 빠져 있어서 healthcheck가 계속 실패 -> 약 100초마다 재시작되던 문제. 설정 파일 맨 아래에
+      # enable-http-server = true / http-server-addr = ":8080" 두 줄을 추가한 새 시크릿)
+      - source: monstache_config_v2
+        target: monstache_config
+        uid: "65534"
+        gid: "65534"
+        mode: 0400
+    volumes:
+      # 데이터 볼륨 없음: 켤 때마다 몽고를 처음부터 다시 복사하므로 저장할 것이 없음
+      - *tz-local
+      - *tz-seoul
+    networks:
+      - db_net
+    cap_drop:
+      - ALL
+    healthcheck:
+      # 설정에서 켠 상태 확인 주소가 답하는지 봄
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:8080/healthz"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+    logging: *logging
+    deploy:
+      # 처음에는 0. ES 에 색인 틀을 넣은 뒤 1 로 올림
+      # 틀보다 Monstache 가 먼저 쓰면 ES 가 틀을 마음대로 만들어서 한국어 검색(nori)이 안 됨
+      replicas: ${MONSTACHE_REPLICAS:-1}
+      placement:
+        constraints:
+          # worker6. ES 와 같은 서버
+          - node.labels.tier == db3
+      resources:
+        limits:
+          memory: 512M
+          cpus: "1.0"
+      restart_policy:
+        # 스웜은 켜는 순서를 지켜 주지 않음(depends_on 없음). 몽고 · ES 가 아직이면 죽고 10초 뒤 다시 켜져서 맞춰짐
+        condition: any
+        delay: 10s
+      update_config:
+        # 복사 담당이 2개 겹치지 않게 옛것을 먼저 끔
+        order: stop-first
+
+  # ================================================================ 프론트 (화면)
+  # 서비스 이름 = 팀 계획의 frontend. 앞단 haproxy 는 tasks.frontend 로 부름
+  frontend:
+    # 우리 이미지 = nginx + 요리조리 화면 1.1.42. 이미지 안에서 uid 101 로 실행됨
+    # API 는 브라우저가 https://api.yorijori.kro.kr:8080 을 직접 부름 → 여기에는 백엔드 주소가 없음
+    image: ${HARBOR:-192.168.0.224}/app/cooking-web:1.2
+    environment:
+      TZ: Asia/Seoul
+    secrets:
+      # https 인증서와 개인 키. nginx 설정이 찾는 위치에 파일로 나타나게 함 (주인 = nginx 계정 101)
+      - source: front_tls_crt
+        target: /etc/nginx/certs/yorijori-front.crt
+        uid: "101"
+        gid: "101"
+        mode: 0444
+      - source: front_tls_key
+        target: /etc/nginx/certs/yorijori-front.key
+        uid: "101"
+        gid: "101"
+        mode: 0400
+    volumes:
+      - *tz-local
+    ports:
+      # 시험용 문. 앞단 haproxy 가 front_net 에 들어와 tasks.frontend:8443 으로 부르면 이 ports 덩어리는 지워도 됨
+      # ingress = 어느 서버의 8443 으로 와도 프론트로 전달됨
+      - target: 8443
+        published: ${FRONT_PORT:-18443}
+        protocol: tcp
+        mode: ingress
+    networks:
+      # 프론트는 front_net 에만 연결 → 프론트에서 DB · ES 로 가는 길이 없음
+      - front_net
+    cap_drop:
+      - ALL
+    # healthcheck 는 이미지 안에 들어 있는 것(30초마다 /healthz)을 그대로 씀
+    logging: *logging
+    deploy:
+      # 같은 프론트를 2개 켬. 스웜이 요청을 번갈아 나눠 줌
+      replicas: ${FRONT_REPLICAS:-2}
+      placement:
+        # 한 서버에 1개까지만 → worker1 에 1개, worker2 에 1개 (한 서버가 죽어도 화면이 나옴)
+        max_replicas_per_node: 1
+        constraints:
+          # worker1 · worker2
+          - node.labels.tier == app
+      resources:
+        limits:
+          memory: 128M
+          cpus: "0.5"
+      restart_policy:
+        condition: any
+        delay: 5s
+      update_config:
+        # 새 버전으로 바꿀 때 1개씩, 옛것을 끄고 새것을 켬. 그동안 나머지 1개가 화면을 보여 줌 (한 서버에 1개까지라 새것을 먼저 켤 자리가 없음). 새것이 고장이면 옛 버전으로 되돌림
+        parallelism: 1
+        order: stop-first
+        failure_action: rollback
+
+volumes:
+  # external = 스웜이 새로 만들지 않음. 볼륨 복사를 깜빡하면 빈 몽고로 켜지지 않고 멈춤
+  # mongo1 = worker4 의 지금 볼륨, mongo2 · 3 = worker5 · 6 에 복사해 둔 같은 이름의 볼륨
+  mongo1-data:
+    external: true
+    name: yorijori-mongo_mongo1-data
+  mongo2-data:
+    external: true
+    name: yorijori-mongo_mongo2-data
+  mongo3-data:
+    external: true
+    name: yorijori-mongo_mongo3-data
+  # ES 는 새 볼륨. worker6 에 자동으로 생김
+  es-data:
+    name: es-data
+
+networks:
+  # 팀 계획의 overlay 5개 중 내 서비스가 쓰는 2개. 매니저에서 미리 만든 것을 씀 (external)
+  front_net:
+    external: true
+  db_net:
+    external: true
+
+secrets:
+  # 전부 매니저에서 미리 만든 것을 씀. 이 파일에는 비밀 값이 없음
+  mongo_keyfile:
+    external: true
+  es_elastic_password:
+    external: true
+  monstache_config_v2:
+    external: true
+  front_tls_crt:
+    external: true
+  front_tls_key:
+    external: true

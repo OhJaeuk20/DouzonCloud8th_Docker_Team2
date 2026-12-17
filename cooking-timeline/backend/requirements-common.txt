@@ -1,0 +1,18 @@
+fastapi>=0.168  # Trivy 보안 스캔 대응(12-16): 0.115.*가 끌어오던 starlette 0.46.2에 CVE 있음, starlette>=1.6 끌어오는 버전으로 올림
+setuptools>=78.1.1  # Trivy 보안 스캔 대응(12-16): 베이스 이미지의 70.3.0에 CVE 있음
+uvicorn[standard]==0.32.*
+pydantic-settings==2.*
+prometheus-client==0.21.*
+httpx==0.28.*
+kafka-python>=2.2   # KAFKA_BOOTSTRAP을 설정했을 때만 import (없어도 서비스는 뜸)
+
+# Tempo 추적 (12-15, 구본겸 요청). 코드 수정 없이 자동 계측(Dockerfile CMD의 opentelemetry-instrument로 켜짐)
+opentelemetry-distro
+opentelemetry-exporter-otlp-proto-http
+opentelemetry-instrumentation-fastapi
+opentelemetry-instrumentation-httpx
+opentelemetry-instrumentation-pymysql
+# opentelemetry-instrumentation-aiomysql: PyPI에 실제로 없는 패키지라 제외(12-15 확인). aiomysql은 common/deps.py
+# 헬스체크(check_elasticsearch류 MariaDB 핑)에만 쓰여서, 추적이 안 돼도 실제 쿼리 경로(pymysql)는 영향 없음
+opentelemetry-instrumentation-redis
+opentelemetry-instrumentation-kafka-python
