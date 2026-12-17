@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <!-- 요리조리 탭 아이콘: 초록 바탕 + 모자 쓴 '요' (글자 로고의 첫 글자) -->
+  <rect width="64" height="64" rx="14" fill="#2B8A3E"/>
+  <g transform="translate(32 33) scale(.41) translate(-40 -21)">
+    <!-- 요: ㅇ + ㅛ (흰색) -->
+    <g fill="none" stroke="#fff" stroke-width="13"><circle cx="40" cy="28" r="17"/><path d="M28 52V72M52 52V72M4 78H76"/></g>
+    <!-- 요리사 모자: 갈색으로 두껍게 그린 뒤 흰색으로 덮어 테두리만 남김 -->
+    <g transform="rotate(-10 40 8)">
+      <g fill="#5C3D2E" stroke="#5C3D2E" stroke-width="7" stroke-linejoin="round"><circle cx="27" cy="-17" r="10"/><circle cx="40" cy="-26" r="13"/><circle cx="54" cy="-17" r="10"/><path d="M26 -14 H55 L53 8 Q40 12 28 8z"/></g>
+      <g fill="#fff"><circle cx="27" cy="-17" r="10"/><circle cx="40" cy="-26" r="13"/><circle cx="54" cy="-17" r="10"/><path d="M26 -14 H55 L53 8 Q40 12 28 8z"/></g>
+    </g>
+  </g>
+</svg>

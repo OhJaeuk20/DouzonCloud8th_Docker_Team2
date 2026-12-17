@@ -1,0 +1,19 @@
+﻿요리 종류별 대표 사진 (레시피에 사진이 없을 때 '예시 사진'으로 보여 줌)
+출처: Pexels (https://www.pexels.com/license/ , 무료·출처 표시 불필요)
+side.jpg  https://www.pexels.com/photo/8954381/
+main.jpg  https://www.pexels.com/photo/24738513/
+soup.jpg  https://www.pexels.com/photo/8953854/
+stew.jpg  https://www.pexels.com/photo/39531119/
+noodle.jpg  https://www.pexels.com/photo/32083367/
+rice.jpg  https://www.pexels.com/photo/5773960/
+kimchi.jpg  https://www.pexels.com/photo/8956770/
+dessert.jpg  https://www.pexels.com/photo/8953716/
+western.jpg  https://www.pexels.com/photo/546945/
+salad.jpg  https://www.pexels.com/photo/33323285/
+potage.jpg  https://www.pexels.com/photo/1872903/
+bread.jpg  https://www.pexels.com/photo/1383908/
+snack.jpg  https://www.pexels.com/photo/5847103/
+drink.jpg  https://www.pexels.com/photo/12078901/
+sauce.jpg  https://www.pexels.com/photo/25003519/
+fusion.jpg  https://www.pexels.com/photo/6844877/
+etc.jpg  https://www.pexels.com/photo/8999054/
