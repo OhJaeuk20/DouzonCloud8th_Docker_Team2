@@ -1,0 +1,49 @@
+# 요리조리 MariaDB (스웜 없이 서버별 compose)  2026-12-09
+#   worker4(192.168.0.226) = mariadb1, 처음 Master  /  worker5(192.168.0.227) = mariadb2, 처음 Slave
+# 위치: /home/kevin/project/mariadb/docker-compose.yml   실행: docker compose up -d
+# 두 서버가 같은 파일을 쓴다. 서버마다 다른 값(SERVER_ID)과 비밀번호는 같은 폴더의 .env(chmod 600)에 둔다(보안상 생략).
+# 계정·DB 만들기는 worker4 의 init/01_users.sh 가 처음 한 번만 하고, worker5 에는 복제로 전달된다(worker5 의 init 폴더는 비워 둔다).
+name: mariadb
+
+services:
+  mariadb:
+    image: mariadb:${MARIADB_TAG}
+    container_name: mariadb${SERVER_ID}
+    hostname: mariadb${SERVER_ID}
+    restart: always
+    command: --server-id=${SERVER_ID}
+    environment:
+      TZ: Asia/Seoul                       # 컨테이너 시계·로그는 KST, DB 저장 시각은 yorijori.cnf 의 default_time_zone 으로 UTC
+      MARIADB_ROOT_PASSWORD: ${DB_ROOT_PW}
+      MARIADB_ROOT_HOST: localhost         # root 는 컨테이너 안에서만 접속
+      DB_REPL_PW: ${DB_REPL_PW}
+      DB_APP_PW: ${DB_APP_PW}
+      DB_MAXSCALE_PW: ${DB_MAXSCALE_PW}
+      DB_EXPORTER_PW: ${DB_EXPORTER_PW}
+      DB_RO_PW: ${DB_RO_PW}
+      DB_BACKUP_PW: ${DB_BACKUP_PW}
+    volumes:
+      - ./data:/var/lib/mysql
+      - ./conf:/etc/mysql/conf.d:ro
+      - ./init:/docker-entrypoint-initdb.d:ro
+      - ./backup:/backup
+      - ./load:/load:ro
+      - /etc/localtime:/etc/localtime:ro
+    ports:
+      - "3306:3306"                        # 상대 DB 서버, MaxScale(worker2), 같은 서버의 Alloy(127.0.0.1)가 접속
+    mem_limit: 1536m
+    healthcheck:
+      test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 60s
+    networks: [db-net]
+
+networks:
+  db-net:
+    driver: bridge
+    ipam:
+      config:
+        - subnet: 172.31.36.0/24           # 같은 서버의 Alloy 가 접속하면 DB 에는 172.31.36.1 로 보인다(exporter 계정의 허용 주소)
+          gateway: 172.31.36.1

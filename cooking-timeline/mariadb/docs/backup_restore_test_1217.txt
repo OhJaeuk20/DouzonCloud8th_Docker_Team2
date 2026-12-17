@@ -1,0 +1,72 @@
+=== MariaDB 백업 복구 시험 ===
+서버: worker5  시작: 2026-12-17 15:28:11 KST
+운영 컨테이너 이미지: 192.168.0.224/base/mariadb:1.0
+복구할 백업 파일: /home/kevin/project/mariadb/backup/yorijori_20261217_102738.sql.gz
+
+$ ls -la --time-style=long-iso /home/kevin/project/mariadb/backup/yorijori_20261217_102738.sql.gz
+-rw-rw-r-- 1 kevin kevin 121938712 2026-12-17 10:28 /home/kevin/project/mariadb/backup/yorijori_20261217_102738.sql.gz
+
+$ sha256sum /home/kevin/project/mariadb/backup/yorijori_20261217_102738.sql.gz
+345f22b7e62f9131d4638fbc36e563a77f87fddd385b30603bec5b0d0f846de9  /home/kevin/project/mariadb/backup/yorijori_20261217_102738.sql.gz
+
+$ gzip -t /home/kevin/project/mariadb/backup/yorijori_20261217_102738.sql.gz
+(gzip 검사 종료코드 0)
+
+--- 1. 네트워크 없는 임시 컨테이너 생성 (운영과 같은 이미지, 데이터는 컨테이너 안 임시 공간) ---
+$ docker run -d --name restore-test-1217 --network none --memory 1g -e MARIADB_ROOT_PASSWORD=(임시값) 192.168.0.224/base/mariadb:1.0 --innodb-buffer-pool-size=256M
+db5718b42ccc20e43ca9ea87ed43d529290db7d801c3d1591d86a8c63f2d8176
+
+$ docker inspect restore-test-1217 --format network={{.HostConfig.NetworkMode}} status={{.State.Status}}
+network=none status=running
+임시 DB 버전: 12.3.4-MariaDB-ubu2404
+information_schema
+mysql
+performance_schema
+sys
+
+--- 2. 백업 파일 넣기 ---
+$ gunzip -c /home/kevin/project/mariadb/backup/yorijori_20261217_102738.sql.gz | docker exec -i restore-test-1217 mariadb -uroot -p(임시값)
+복구 종료코드: 0   걸린 시간: 31초
+
+--- 3. 비교: 복구본 vs 운영(Master mariadb2, 지금 시각) ---
+표 개수  복구본: 19   운영: 19
+뷰 개수  복구본: 3   운영: 3
+FK 개수  복구본: 26   운영: 26
+
+표                            복구본 행   운영 행  비교
+cook_action                              17           17  같음
+dish                                    316          316  같음
+ingredient                             9086         9086  같음
+ingredient_alias                      19474        19474  같음
+meal                                      3            3  같음
+meal_recipe                               3            3  같음
+member                                    5            5  같음
+member_excluded_ingredient                0            0  같음
+member_ingredient                         0            0  같음
+recipe                               132200       132200  같음
+recipe_category                      132128       132128  같음
+recipe_ingredient                   1226415      1226415  같음
+recipe_step                         1122444      1122444  같음
+search_selection                          0            0  같음
+step_feedback                             0            0  같음
+timeline                                  0            0  같음
+timeline_recipe                           0            0  같음
+worldcup_game                            79           82  다름(백업 뒤 운영에 변경 3행)
+worldcup_match                          214          262  다름(백업 뒤 운영에 변경 48행)
+
+행 수 같은 표: 17   다른 표: 2
+표 목록 일치 여부: 일치
+복구본 recipe 마지막 recipe_id: 7088328
+yorijori.recipe	check	status	OK
+yorijori.recipe_step	check	status	OK
+yorijori.member	check	status	OK
+
+--- 4. 임시 컨테이너 삭제 ---
+
+$ docker rm -f -v restore-test-1217
+restore-test-1217
+
+$ docker ps -a --filter name=restore-test-1217 --format {{.Names}} {{.Status}}
+(위에 아무것도 없으면 삭제 완료)
+운영 DB 상태: read_only=OFF gtid=0-2-4137  컨테이너: Up 7 hours (healthy)
+끝: 2026-12-17 15:29:00 KST

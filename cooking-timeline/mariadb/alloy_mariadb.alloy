@@ -1,0 +1,38 @@
+
+// ═════════ 여기부터 MariaDB 용 추가분 (worker4, worker5 만. 2026-12-09) ═════════
+// 같은 폴더 docker-compose.yml 의 environment 에  - DB_EXPORTER_PW=${DB_EXPORTER_PW}  한 줄이 있고,
+// 같은 폴더 .env(chmod 600)에 DB_EXPORTER_PW=(보안상 생략) 이 있다.
+
+// ───────── 5. MariaDB 메트릭 (Alloy 에 들어 있는 mysqld-exporter 기능) ─────────
+prometheus.exporter.mysql "mariadb" {
+  data_source_name = "exporter:" + sys.env("DB_EXPORTER_PW") + "@(127.0.0.1:3306)/"
+}
+
+discovery.relabel "mariadb" {
+  targets = prometheus.exporter.mysql.mariadb.targets
+
+  rule {
+    target_label = "instance"
+    replacement  = constants.hostname
+  }
+
+  rule {
+    target_label = "job"
+    replacement  = "mariadb"
+  }
+}
+
+prometheus.scrape "mariadb" {
+  targets         = discovery.relabel.mariadb.output
+  forward_to      = [prometheus.remote_write.default.receiver]
+  scrape_interval = "15s"
+}
+
+// ───────── 6. MariaDB 느린 쿼리 로그 (1초 넘게 걸린 쿼리) ─────────
+// 일반 로그(시작·종료·오류)는 위 4번 컨테이너 로그로 이미 Loki 에 들어간다.
+loki.source.file "mariadb_slow" {
+  targets = [
+    {__path__ = "/host/root/home/kevin/project/mariadb/data/mariadb-slow.log", job = "mariadb-slow", host = constants.hostname},
+  ]
+  forward_to = [loki.write.default.receiver]
+}

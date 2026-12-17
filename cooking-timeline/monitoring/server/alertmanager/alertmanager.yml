@@ -1,0 +1,25 @@
+# 알림을 Slack으로 보내는 설정
+# 웹훅 주소는 이 파일에 쓰지 않고, 권한 600인 별도 파일에서 읽는다 (보안상 생략)
+route:
+  receiver: slack
+  group_by: ["alertname", "instance"]
+  group_wait: 30s        # 같은 알림을 30초 모아서 한 번에 보낸다
+  group_interval: 5m
+  repeat_interval: 2h    # 해결되지 않으면 2시간마다 다시 알린다
+
+receivers:
+  - name: slack
+    slack_configs:
+      - api_url_file: /run/secrets/slack_webhook_url
+        send_resolved: true
+        title: '{{ if eq .Status "firing" }}🚨 [발생]{{ else }}✅ [해결]{{ end }} {{ .CommonLabels.alertname }}'
+        text: |-
+          {{ range .Alerts }}*{{ .Annotations.summary }}*
+          {{ .Annotations.description }}
+          시작: {{ .StartsAt.Local.Format "2006-01-02 15:04:05" }}
+          {{ end }}
+    # 같은 알림을 AI 진단 컨테이너에도 보낸다. 진단 결과는 AI 진단이 Slack에 따로 올린다.
+    # 해결 알림은 진단할 것이 없어서 보내지 않는다. AI 진단이 꺼져 있어도 위의 Slack 알림은 그대로 간다.
+    webhook_configs:
+      - url: http://ai-diagnosis:8080/alert
+        send_resolved: false

@@ -1,0 +1,174 @@
+// 요리조리 수집기 설정 (9대 공통)
+// 메트릭은 Prometheus로, 로그는 Loki로 보낸다. 받는 곳은 worker3(192.168.0.223).
+
+// ───────── 보내는 곳 ─────────
+prometheus.remote_write "default" {
+  endpoint {
+    url = "http://192.168.0.223:9090/api/v1/write"
+  }
+}
+
+loki.write "default" {
+  endpoint {
+    url = "http://192.168.0.223:3100/loki/api/v1/push"
+  }
+}
+
+// ───────── 1. 서버 메트릭 (node-exporter 기능) ─────────
+prometheus.exporter.unix "host" {
+  procfs_path = "/host/proc"
+  sysfs_path  = "/host/sys"
+  rootfs_path = "/host/root"
+
+  // 2026-12-14 추가(worker5 만): 백업 스크립트가 이 폴더에 써 둔 *.prom 파일을 수치로 읽는다
+  // 서버 쪽 실제 폴더는 /home/kevin/project/monitoring/agent/textfile
+  textfile {
+    directory = "/host/root/home/kevin/project/monitoring/agent/textfile"
+  }
+
+  filesystem {
+    mount_points_exclude = "^/(dev|proc|sys|run|snap|boot/efi|var/lib/docker/.+)($|/)"
+    fs_types_exclude     = "^(autofs|binfmt_misc|bpf|cgroup2?|configfs|debugfs|devpts|devtmpfs|fusectl|hugetlbfs|mqueue|nsfs|overlay|proc|pstore|rpc_pipefs|securityfs|squashfs|sysfs|tmpfs|tracefs)$"
+  }
+}
+
+discovery.relabel "host" {
+  targets = prometheus.exporter.unix.host.targets
+
+  rule {
+    target_label = "instance"
+    replacement  = constants.hostname
+  }
+
+  rule {
+    target_label = "job"
+    replacement  = "node"
+  }
+}
+
+prometheus.scrape "host" {
+  targets         = discovery.relabel.host.output
+  forward_to      = [prometheus.remote_write.default.receiver]
+  scrape_interval = "15s"
+}
+
+// ───────── 2. 컨테이너 메트릭 (cAdvisor 기능) ─────────
+prometheus.exporter.cadvisor "containers" {
+  docker_host      = "unix:///var/run/docker.sock"
+  storage_duration = "2m"
+  // 도커 컨테이너만 수집한다 (systemd 서비스별 수치는 빼서 메모리를 아낀다)
+  docker_only      = true
+}
+
+discovery.relabel "containers" {
+  targets = prometheus.exporter.cadvisor.containers.targets
+
+  rule {
+    target_label = "instance"
+    replacement  = constants.hostname
+  }
+
+  rule {
+    target_label = "job"
+    replacement  = "cadvisor"
+  }
+}
+
+prometheus.scrape "containers" {
+  targets         = discovery.relabel.containers.output
+  forward_to      = [prometheus.remote_write.default.receiver]
+  scrape_interval = "15s"
+}
+
+// ───────── 3. 시스템 로그 (journal: ssh 접속, sudo, docker 데몬, 명령 기록) ─────────
+loki.relabel "journal" {
+  forward_to = []
+
+  rule {
+    source_labels = ["__journal__systemd_unit"]
+    target_label  = "unit"
+  }
+
+  rule {
+    source_labels = ["__journal_syslog_identifier"]
+    target_label  = "syslog_identifier"
+  }
+
+  rule {
+    source_labels = ["__journal_priority_keyword"]
+    target_label  = "level"
+  }
+}
+
+loki.source.journal "journal" {
+  path          = "/var/log/journal"
+  max_age       = "12h"
+  relabel_rules = loki.relabel.journal.rules
+  forward_to    = [loki.write.default.receiver]
+  labels        = {job = "journal", host = constants.hostname}
+}
+
+// ───────── 4. 컨테이너 로그 ─────────
+discovery.docker "containers" {
+  host = "unix:///var/run/docker.sock"
+}
+
+discovery.relabel "docker_logs" {
+  targets = discovery.docker.containers.targets
+
+  rule {
+    source_labels = ["__meta_docker_container_name"]
+    regex         = "/(.*)"
+    target_label  = "container"
+  }
+
+  rule {
+    source_labels = ["__meta_docker_container_label_com_docker_swarm_service_name"]
+    target_label  = "service"
+  }
+}
+
+loki.source.docker "containers" {
+  host       = "unix:///var/run/docker.sock"
+  targets    = discovery.relabel.docker_logs.output
+  forward_to = [loki.write.default.receiver]
+  labels     = {job = "docker", host = constants.hostname}
+}
+
+// ═════════ 여기부터 MariaDB 용 추가분 (worker4, worker5 만. 2026-12-09) ═════════
+// 같은 폴더 docker-compose.yml 의 environment 에  - DB_EXPORTER_PW=${DB_EXPORTER_PW}  한 줄이 있고,
+// 같은 폴더 .env(chmod 600)에 DB_EXPORTER_PW=(보안상 생략) 이 있다.
+
+// ───────── 5. MariaDB 메트릭 (Alloy 에 들어 있는 mysqld-exporter 기능) ─────────
+prometheus.exporter.mysql "mariadb" {
+  data_source_name = "exporter:" + sys.env("DB_EXPORTER_PW") + "@(127.0.0.1:3306)/"
+}
+
+discovery.relabel "mariadb" {
+  targets = prometheus.exporter.mysql.mariadb.targets
+
+  rule {
+    target_label = "instance"
+    replacement  = constants.hostname
+  }
+
+  rule {
+    target_label = "job"
+    replacement  = "mariadb"
+  }
+}
+
+prometheus.scrape "mariadb" {
+  targets         = discovery.relabel.mariadb.output
+  forward_to      = [prometheus.remote_write.default.receiver]
+  scrape_interval = "15s"
+}
+
+// ───────── 6. MariaDB 느린 쿼리 로그 (1초 넘게 걸린 쿼리) ─────────
+// 일반 로그(시작·종료·오류)는 위 4번 컨테이너 로그로 이미 Loki 에 들어간다.
+loki.source.file "mariadb_slow" {
+  targets = [
+    {__path__ = "/host/root/home/kevin/project/mariadb/data/mariadb-slow.log", job = "mariadb-slow", host = constants.hostname},
+  ]
+  forward_to = [loki.write.default.receiver]
+}

@@ -1,0 +1,64 @@
+// 요리조리 DB 지표 전용 수집기 설정 (worker3 의 agent_alloy-db 서비스가 읽는다. 2026-12-17)
+// 왜 따로 두나: MariaDB 가 stack 으로 바뀐 뒤 db_net(internal overlay)에만 붙어 있어서
+//   worker4·worker5 서버의 Alloy(host 네트워크)가 127.0.0.1:3306 으로 접속할 수 없다.
+//   DB 포트를 서버 밖으로 열지 않으려고, db_net 에 붙은 작은 Alloy 하나가 이름(mariadb1, mariadb2)으로 접속해 수치를 읽는다.
+// 수치 이름·라벨은 예전과 같다(job="mariadb", instance="worker4"/"worker5"). 대시보드와 알림 규칙은 고치지 않아도 된다.
+// 비밀번호는 secret(db_exporter_pw)을 시작 명령에서 환경변수 DB_EXPORTER_PW 로 넘겨 받는다(보안상 생략).
+// DB 계정: exporter@'10.10.30.%' (db_net 대역. 2026-12-17 추가)
+
+// ───────── 보내는 곳 (mon_net 안에서 이름으로) ─────────
+prometheus.remote_write "default" {
+  endpoint {
+    url = "http://prometheus:9090/api/v1/write"
+  }
+}
+
+// ───────── mariadb1 (worker4) ─────────
+prometheus.exporter.mysql "db1" {
+  data_source_name = "exporter:" + sys.env("DB_EXPORTER_PW") + "@(mariadb1:3306)/"
+}
+
+discovery.relabel "db1" {
+  targets = prometheus.exporter.mysql.db1.targets
+
+  rule {
+    target_label = "instance"
+    replacement  = "worker4"
+  }
+
+  rule {
+    target_label = "job"
+    replacement  = "mariadb"
+  }
+}
+
+prometheus.scrape "db1" {
+  targets         = discovery.relabel.db1.output
+  forward_to      = [prometheus.remote_write.default.receiver]
+  scrape_interval = "15s"
+}
+
+// ───────── mariadb2 (worker5) ─────────
+prometheus.exporter.mysql "db2" {
+  data_source_name = "exporter:" + sys.env("DB_EXPORTER_PW") + "@(mariadb2:3306)/"
+}
+
+discovery.relabel "db2" {
+  targets = prometheus.exporter.mysql.db2.targets
+
+  rule {
+    target_label = "instance"
+    replacement  = "worker5"
+  }
+
+  rule {
+    target_label = "job"
+    replacement  = "mariadb"
+  }
+}
+
+prometheus.scrape "db2" {
+  targets         = discovery.relabel.db2.output
+  forward_to      = [prometheus.remote_write.default.receiver]
+  scrape_interval = "15s"
+}

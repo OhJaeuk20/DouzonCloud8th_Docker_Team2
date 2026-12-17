@@ -1,0 +1,47 @@
+apiVersion: 1
+
+datasources:
+  - name: Prometheus
+    uid: prometheus
+    type: prometheus
+    access: proxy
+    url: http://prometheus:9090
+    isDefault: true
+
+  - name: Loki
+    uid: loki
+    type: loki
+    access: proxy
+    url: http://loki:3100
+
+  # 추적(trace) 저장소. 2026-12-14 추가. 같은 compose 안의 tempo 컨테이너(3200)를 본다
+  - name: Tempo
+    uid: tempo
+    type: tempo
+    access: proxy
+    url: http://tempo:3200
+    jsonData:
+      # 추적 화면에서 같은 시간대의 로그(Loki)로 넘어가는 버튼
+      tracesToLogsV2:
+        datasourceUid: loki
+        spanStartTimeShift: "-5m"
+        spanEndTimeShift: "5m"
+      nodeGraph:
+        enabled: true
+
+  # Elasticsearch (스웜 서비스 yorijori_elasticsearch, db_net 안에서만 접속, http). 2026-12-17 준비
+  # 계정 grafana_reader 는 읽기 전용이고 yorijori.* 색인만 읽을 수 있다(진형님이 만들어 줌).
+  # 비밀번호는 같은 서버 docker-compose 폴더의 .env(chmod 600) 에 ES_GRAFANA_PW 로 있다(보안상 생략).
+  # ES 인증서는 자체 서명이라 받은 CA 파일(http_ca.crt)로 검증한다.
+  - name: Elasticsearch
+    uid: elasticsearch
+    type: elasticsearch
+    access: proxy
+    url: http://elasticsearch:9200
+    basicAuth: true
+    basicAuthUser: grafana_reader
+    jsonData:
+      index: "yorijori.*"
+      timeField: registered_at
+    secureJsonData:
+      basicAuthPassword: $ES_GRAFANA_PW

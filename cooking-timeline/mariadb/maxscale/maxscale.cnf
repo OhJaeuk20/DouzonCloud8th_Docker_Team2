@@ -1,0 +1,52 @@
+# MaxScale 설정: DB 2대를 2초마다 확인하고, Master 가 죽으면 Slave 를 자동 승격한다.
+# 비밀번호는 환경변수($MAXSCALE_PW, $REPL_PW)로 받는다(보안상 생략).
+[maxscale]
+threads=auto
+admin_host=0.0.0.0
+admin_secure_gui=false
+substitute_variables=true
+
+[db1]
+type=server
+address=192.168.0.226
+port=3306
+
+[db2]
+type=server
+address=192.168.0.227
+port=3306
+
+# 감시 + 자동 승격
+[db-monitor]
+type=monitor
+module=mariadbmon
+servers=db1,db2
+user=maxscale
+password=$MAXSCALE_PW
+monitor_interval=2s
+# 연속 5번(약 10초) 응답이 없으면 죽은 것으로 판단
+failcount=5
+# Master 가 죽으면 Slave 를 Master 로 승격
+auto_failover=true
+# 죽었던 서버가 돌아오면 Slave 로 다시 붙임
+auto_rejoin=true
+# Slave 는 읽기 전용으로 강제(실수로 쓰는 것 방지)
+enforce_read_only_slaves=true
+replication_user=repl
+replication_password=$REPL_PW
+
+# 백엔드가 접속하는 단일 주소: 192.168.0.222:3306
+# 읽기·쓰기 모두 현재 Master 로 보낸다. Master 가 바뀌면 MaxScale 이 알아서 새 Master 로 보낸다.
+[rw-service]
+type=service
+router=readconnroute
+router_options=master
+servers=db1,db2
+user=maxscale
+password=$MAXSCALE_PW
+
+[rw-listener]
+type=listener
+service=rw-service
+protocol=MariaDBClient
+port=3306

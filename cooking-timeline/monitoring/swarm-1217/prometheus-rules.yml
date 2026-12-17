@@ -1,0 +1,223 @@
+# 요리조리 알림 규칙
+groups:
+  - name: yorijori-server
+    rules:
+      # 메트릭은 각 서버의 Alloy가 보내 주는 방식이라, 서버가 죽으면 수치가 더 이상 오지 않는다.
+      # 최근 1시간 안에 보이던 서버의 마지막 수치가 2분 넘게 갱신되지 않으면 끊긴 것으로 본다.
+      - alert: 서버수집끊김
+        expr: time() - max by (instance) (last_over_time(node_time_seconds{job="node"}[1h])) > 120
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "{{ $labels.instance }} 서버에서 수치가 오지 않습니다"
+          description: "마지막 수신 후 {{ $value | printf \"%.0f\" }}초가 지났습니다. 서버가 꺼졌거나 Alloy 컨테이너가 멈췄는지 확인하세요."
+
+      - alert: CPU높음
+        expr: 100 - avg by (instance) (rate(node_cpu_seconds_total{mode="idle"}[2m])) * 100 > 85
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.instance }} CPU 사용률이 높습니다"
+          description: "5분 넘게 85%를 넘었습니다. 현재 {{ $value | printf \"%.1f\" }}%"
+
+      - alert: 메모리높음
+        expr: (1 - node_memory_MemAvailable_bytes / node_memory_MemTotal_bytes) * 100 > 90
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.instance }} 메모리 사용률이 높습니다"
+          description: "5분 넘게 90%를 넘었습니다. 현재 {{ $value | printf \"%.1f\" }}%"
+
+      - alert: 디스크높음
+        expr: (1 - node_filesystem_avail_bytes{mountpoint=~"/|/var/lib/docker"} / node_filesystem_size_bytes{mountpoint=~"/|/var/lib/docker"}) * 100 > 85
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.instance }} 디스크({{ $labels.mountpoint }}) 사용률이 높습니다"
+          description: "85%를 넘었습니다. 현재 {{ $value | printf \"%.1f\" }}%"
+
+  - name: yorijori-container
+    rules:
+      - alert: 컨테이너재시작반복
+        # 컨테이너가 다시 시작하면 restartcount 라벨이 바뀌어 새 시계열이 생긴다.
+        # 그래서 changes()로는 재시작이 잡히지 않아(2026-12-09 시험으로 확인),
+        # 최근 15분 동안 보인 "서로 다른 시작 시각"의 개수에서 1을 뺀 값을 재시작 횟수로 센다.
+        expr: count by (instance, name) (count_values by (instance, name) ("start", last_over_time(container_start_time_seconds{name!=""}[15m]))) - 1 >= 3
+        for: 1m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.instance }} 의 {{ $labels.name }} 컨테이너가 계속 재시작됩니다"
+          description: "최근 15분 동안 {{ $value | printf \"%.0f\" }}번 다시 시작했습니다. docker logs로 원인을 확인하세요."
+
+  # ───────── MariaDB (worker4 mariadb1, worker5 mariadb2. 2026-12-09 추가) ─────────
+  # 수치는 worker4·5 의 Alloy 안 mysqld-exporter 기능이 보내 준다(job="mariadb").
+  - name: yorijori-mariadb
+    rules:
+      # Alloy 는 살아 있는데 DB 에 접속이 안 되면 mysql_up 이 0 이 된다.
+      # (서버나 Alloy 자체가 죽은 경우는 위의 서버수집끊김 알림이 맡는다)
+      - alert: DB다운
+        expr: mysql_up{job="mariadb"} == 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "{{ $labels.instance }} 의 MariaDB 에 접속할 수 없습니다"
+          description: "1분 넘게 응답이 없습니다. docker ps, docker logs mariadb1(또는 mariadb2)로 확인하세요."
+
+      # Slave 의 IO 스레드(Master 에서 받아 오기)나 SQL 스레드(받은 것 적용하기)가 멈춘 경우
+      - alert: DB복제중단
+        expr: mysql_slave_status_slave_io_running{job="mariadb"} == 0 or mysql_slave_status_slave_sql_running{job="mariadb"} == 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "{{ $labels.instance }} 의 복제가 멈췄습니다 (Master {{ $labels.master_host }})"
+          description: "IO 또는 SQL 스레드가 1분 넘게 멈춰 있습니다. SHOW SLAVE STATUS 의 Last_IO_Error, Last_SQL_Error 를 확인하세요."
+
+      - alert: DB복제지연
+        expr: mysql_slave_status_seconds_behind_master{job="mariadb"} > 30
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.instance }} 의 복제가 늦어지고 있습니다"
+          description: "Master 보다 {{ $value | printf \"%.0f\" }}초 뒤처져 있습니다."
+
+      # read_only 가 5분 전에는 1(Slave)이었는데 지금은 0(Master)인 서버 = 방금 승격된 서버.
+      # 약 5분 동안 켜졌다가 저절로 [해결]로 바뀐다. [해결]은 '원래대로 돌아왔다'가 아니라 '알림 시간이 끝났다'는 뜻이다.
+      - alert: DB_Master변경
+        expr: mysql_global_variables_read_only{job="mariadb"} == 0 and on (instance) (mysql_global_variables_read_only{job="mariadb"} offset 5m) == 1
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.instance }} 가 새 Master 가 되었습니다"
+          description: "MaxScale 이 자동 승격(failover)했거나 누군가 switchover 를 했습니다. 이전 Master 서버의 상태를 확인하세요."
+
+      # 쓰기 가능한(read_only=0) DB 는 항상 1대여야 한다. 0대면 쓰기 불가, 2대면 데이터가 갈라질 수 있다.
+      - alert: DB_Master수이상
+        expr: (count(mysql_global_variables_read_only{job="mariadb"} == 0) or vector(0)) != 1
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "쓰기 가능한 MariaDB 가 {{ $value | printf \"%.0f\" }}대입니다 (정상은 1대)"
+          description: "0대면 승격이 안 된 것이고, 2대면 양쪽에 따로 쓰일 위험이 있습니다. MaxScale 화면(http://192.168.0.222:8989)을 확인하세요."
+
+      - alert: DB접속수높음
+        expr: mysql_global_status_threads_connected{job="mariadb"} / mysql_global_variables_max_connections{job="mariadb"} * 100 > 80
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.instance }} MariaDB 접속 수가 한도에 가깝습니다"
+          description: "max_connections 의 {{ $value | printf \"%.0f\" }}% 를 쓰고 있습니다."
+
+  # ───────── 백업 (worker5 에서 cron 으로 실행. 2026-12-14 추가) ─────────
+  # 백업 스크립트가 끝날 때 결과를 worker5 의 ~/project/monitoring/agent/textfile/*.prom 에 적고,
+  # worker5 Alloy 가 그 파일을 읽어 보내 준다. db 라벨은 mariadb. (MongoDB·ES 백업은 김진형 담당이라 2026-12-14 에 여기서 뺐다)
+  - name: yorijori-backup
+    rules:
+      - alert: 백업실패
+        expr: yorijori_backup_last_run_success == 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "{{ $labels.db }} 백업이 실패했습니다"
+          description: "마지막 백업 실행이 실패로 끝났습니다. worker5 의 ~/project/{{ $labels.db }}/backup/backup.log 를 확인하세요."
+
+      # 하루 1번(새벽 3시대) 도는 백업이라, 마지막 성공이 26시간보다 오래되면 한 번 건너뛴 것이다.
+      - alert: 백업오래됨
+        expr: time() - yorijori_backup_last_success_timestamp_seconds > 26 * 3600
+        for: 10m
+        labels:
+          severity: critical
+        annotations:
+          summary: "{{ $labels.db }} 백업이 26시간 넘게 성공하지 못했습니다"
+          description: "마지막 성공 후 {{ $value | humanizeDuration }} 지났습니다. worker5 의 cron(crontab -l)과 backup.log 를 확인하세요."
+
+      # 수치 자체가 안 보이면(파일이 지워졌거나 Alloy 설정이 빠짐) 위 두 규칙이 울리지 못하므로 따로 알린다.
+      - alert: 백업수치없음
+        expr: absent(yorijori_backup_last_success_timestamp_seconds{db="mariadb"})
+        for: 30m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.db }} 백업 수치가 30분 넘게 들어오지 않습니다"
+          description: "worker5 의 Alloy 와 ~/project/monitoring/agent/textfile 폴더를 확인하세요."
+
+  # ───────── 컨테이너 멈춤 (2026-12-14 추가, KW8-23 모니터링 테스트에서 빠진 것으로 확인) ─────────
+  # 컨테이너가 멈추면 그 컨테이너의 수치가 더 이상 오지 않는다. (2026-12-17: 스웜이 아닌 컨테이너만 본다. 스웜 서비스는 맨 아래 yorijori-swarm-service 그룹)
+  # 최근 1시간 안에 보이던 컨테이너의 마지막 수치가 5분 넘게 갱신되지 않으면 멈춘 것으로 본다.
+  # - 둘째 조건: 10분 넘게 떠 있던 컨테이너만 본다(백업·시험용으로 잠깐 떴다 사라지는 컨테이너는 제외).
+  # - 셋째 조건: 서버 수치는 오고 있을 때만 울린다(서버째 죽은 경우는 서버수집끊김 알림이 맡는다).
+  # 일부러 지운 컨테이너도 울리며, 다시 켜지 않으면 멈춘 지 1시간 뒤에 저절로 [해결]로 바뀐다.
+  - name: yorijori-container-stop
+    rules:
+      - alert: 컨테이너멈춤
+        expr: >-
+          (time() - max by (instance, name) (last_over_time(container_last_seen{name!="",container_label_com_docker_swarm_service_name=""}[1h])) > 300)
+          and on (instance, name)
+          (max by (instance, name) (max_over_time(container_last_seen{name!="",container_label_com_docker_swarm_service_name=""}[1h]))
+          - min by (instance, name) (min_over_time(container_last_seen{name!="",container_label_com_docker_swarm_service_name=""}[1h])) > 600)
+          and on (instance)
+          (time() - max by (instance) (last_over_time(node_time_seconds{job="node"}[1h])) < 120)
+        labels:
+          severity: critical
+        annotations:
+          summary: "{{ $labels.instance }} 의 {{ $labels.name }} 컨테이너가 멈췄습니다"
+          description: "마지막으로 보인 뒤 {{ $value | printf \"%.0f\" }}초가 지났습니다. docker ps -a, docker logs {{ $labels.name }} 로 확인하세요."
+
+  # ───────── 스웜 서비스용 (2026-12-17 추가) ─────────
+  # 스택(스웜)으로 바뀐 뒤에는 재배포·재시작 때마다 컨테이너 이름(서비스.번호.작업ID)이 새로 바뀐다.
+  # 그래서 이름 기준인 위의 '컨테이너멈춤'이 재배포할 때마다 옛 이름으로 울렸다(12-17 하루에 수십 건, AI 진단 하루 상한 30회 소진).
+  # 스웜 컨테이너는 서비스 이름 기준으로 본다. 위의 '컨테이너멈춤'은 스웜이 아닌 컨테이너(매니저 3대의 Alloy, Harbor 등)만 본다.
+  - name: yorijori-swarm-service
+    rules:
+      # 서비스의 컨테이너가 어느 서버에도 5분 넘게 하나도 없을 때. 재배포(새 컨테이너가 바로 뜸)나 다른 서버로 옮겨 뜬 경우는 울리지 않는다.
+      # 일부러 지운 서비스도 울리며, 1시간 뒤 저절로 [해결]로 바뀐다. 복제본 여러 개 중 일부만 죽은 경우는 스웜이 다시 띄우므로 여기서는 보지 않는다.
+      - alert: 서비스멈춤
+        expr: >-
+          label_replace(
+          (time() - max by (container_label_com_docker_swarm_service_name) (last_over_time(container_last_seen{container_label_com_docker_swarm_service_name!=""}[1h])) > 300)
+          and on (container_label_com_docker_swarm_service_name)
+          (max by (container_label_com_docker_swarm_service_name) (max_over_time(container_last_seen{container_label_com_docker_swarm_service_name!=""}[1h]))
+          - min by (container_label_com_docker_swarm_service_name) (min_over_time(container_last_seen{container_label_com_docker_swarm_service_name!=""}[1h])) > 600)
+          and on ()
+          (time() - max(last_over_time(node_time_seconds{job="node"}[1h])) < 120),
+          "name", "$1", "container_label_com_docker_swarm_service_name", "(.+)")
+        labels:
+          severity: critical
+        annotations:
+          summary: "스웜 서비스 {{ $labels.name }} 의 컨테이너가 하나도 없습니다"
+          description: "마지막으로 보인 뒤 {{ $value | printf \"%.0f\" }}초가 지났습니다. 매니저에서 docker service ps {{ $labels.name }} --no-trunc 로 확인하세요."
+
+      # 스웜은 죽은 컨테이너를 새 이름으로 다시 띄우므로 '컨테이너재시작반복'(이름 기준)으로는 반복 재시작을 못 잡는다.
+      # 최근 15분 동안 한 서비스에서 사라진 컨테이너 수가 3개 이상이고, 지금 떠 있는 수의 2배를 넘으면 반복 재시작으로 본다
+      # (재배포 한 번은 복제본 수만큼만 바뀌므로 울리지 않는다).
+      - alert: 서비스재시작반복
+        expr: >-
+          label_replace(
+          (
+            count by (container_label_com_docker_swarm_service_name) (last_over_time(container_last_seen{container_label_com_docker_swarm_service_name!=""}[15m]))
+            - (count by (container_label_com_docker_swarm_service_name) (time() - container_last_seen{container_label_com_docker_swarm_service_name!=""} < 60) or
+               0 * count by (container_label_com_docker_swarm_service_name) (last_over_time(container_last_seen{container_label_com_docker_swarm_service_name!=""}[15m])))
+          ) >= 3
+          and on (container_label_com_docker_swarm_service_name)
+          (
+            count by (container_label_com_docker_swarm_service_name) (last_over_time(container_last_seen{container_label_com_docker_swarm_service_name!=""}[15m]))
+            > 3 * (count by (container_label_com_docker_swarm_service_name) (time() - container_last_seen{container_label_com_docker_swarm_service_name!=""} < 60) or
+               0 * count by (container_label_com_docker_swarm_service_name) (last_over_time(container_last_seen{container_label_com_docker_swarm_service_name!=""}[15m])))
+          ),
+          "name", "$1", "container_label_com_docker_swarm_service_name", "(.+)")
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: "스웜 서비스 {{ $labels.name }} 가 반복해서 다시 뜨고 있습니다"
+          description: "최근 15분 동안 컨테이너가 {{ $value | printf \"%.0f\" }}번 바뀌었습니다. 매니저에서 docker service ps {{ $labels.name }} --no-trunc, docker service logs {{ $labels.name }} 로 확인하세요."

@@ -1,0 +1,33 @@
+# 요리조리 MaxScale (worker2, 192.168.0.222)  2026-12-09
+# 위치: /home/kevin/project/mariadb/docker-compose.yml   실행: docker compose up -d
+# 비밀번호는 같은 폴더의 .env(chmod 600)에 둔다(보안상 생략).
+# 백엔드 접속 주소: 192.168.0.222:3306   관리 화면: http://192.168.0.222:8989
+name: maxscale
+
+services:
+  maxscale:
+    image: mariadb/maxscale:24.02.9-ubi-2
+    # 2026-12-16 보안 점검: 24.02(Rocky 기반, CRITICAL 7건) 에서 같은 MaxScale 24.02.9 의 UBI 기반 이미지(CRITICAL 1건)로 바꿈.
+    # UBI 이미지는 maxscale 사용자(uid 999)로 바로 실행되고 기본이 화면 출력(--log=stdout)이라, Alloy 가 읽는 파일 로그를 유지하려고 --log=file 로 바꿔 실행한다.
+    # 볼륨 2개의 소유자를 999:999 로 바꿨다(이전 이미지는 997:995). 되돌리려면 docker-compose.yml.bak-before-ubi-1216 을 복원하고 로그 볼륨을 997:995 로 되돌린다.
+    entrypoint: ["maxscale", "--nodaemon", "--log=file"]
+    container_name: maxscale
+    hostname: mxs1                         # 주의: hostname 을 maxscale 로 두면 이미지 안의 monit 설정과 이름이 겹쳐 바로 종료된다(12/7 시험)
+    restart: always
+    environment:
+      TZ: ":/etc/localtime"               # UBI 이미지에는 시간대 자료가 없어 Asia/Seoul 이름을 못 읽는다. 아래에 마운트한 서버의 /etc/localtime(KST)을 직접 읽게 한다(2026-12-16)
+      MAXSCALE_PW: ${DB_MAXSCALE_PW}
+      REPL_PW: ${DB_REPL_PW}
+    volumes:
+      - ./maxscale.cnf:/etc/maxscale.cnf:ro
+      - maxscale-data:/var/lib/maxscale    # 관리자 계정, 승격 기록 등 실행 중 바뀐 상태 보관
+      - maxscale-log:/var/log/maxscale     # maxscale.log 를 볼륨에 두어 같은 서버의 Alloy 가 읽어 Loki 로 보낸다(2026-12-09)
+      - /etc/localtime:/etc/localtime:ro   # UBI 이미지에는 시간대 자료가 없어 로그 시각을 KST 로 맞추려고 넣음(2026-12-16)
+    ports:
+      - "3306:3306"
+      - "8989:8989"
+    mem_limit: 512m
+
+volumes:
+  maxscale-data:
+  maxscale-log:

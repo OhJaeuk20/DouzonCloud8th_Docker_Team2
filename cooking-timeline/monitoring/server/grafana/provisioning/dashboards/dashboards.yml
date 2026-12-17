@@ -1,0 +1,9 @@
+apiVersion: 1
+
+providers:
+  - name: yorijori
+    folder: 요리조리
+    type: file
+    allowUiUpdates: true
+    options:
+      path: /var/lib/grafana/dashboards

@@ -1,0 +1,43 @@
+# 요리조리 수집기 Alloy (9대 공통)
+# 위치: /home/kevin/project/monitoring/agent/docker-compose.yml
+# 실행: docker compose up -d
+name: monitoring-agent
+
+services:
+  alloy:
+    image: grafana/alloy:v1.22.0
+    container_name: alloy
+    restart: always
+    # 호스트 네트워크: 서버의 실제 네트워크 수치를 읽고, 호스트 이름을 그대로 쓴다
+    network_mode: host
+    pid: host
+    # 컨테이너 수치(cAdvisor)와 journal 로그를 읽으려면 root 권한이 필요하다
+    privileged: true
+    user: root
+    environment:
+      - TZ=Asia/Seoul
+      # 메모리가 1.6GB뿐인 manager에서도 부담이 없도록 Go 메모리 사용량을 제한한다
+      - GOMEMLIMIT=300MiB
+      # MariaDB 지표를 읽는 계정의 비밀번호. 값은 같은 폴더 .env 에 있다(보안상 생략)
+      - DB_EXPORTER_PW=${DB_EXPORTER_PW}
+    command:
+      - run
+      - --server.http.listen-addr=127.0.0.1:12345
+      - --storage.path=/var/lib/alloy/data
+      - /etc/alloy/config.alloy
+    volumes:
+      - ./config.alloy:/etc/alloy/config.alloy:ro
+      - alloy-data:/var/lib/alloy/data
+      - /:/host/root:ro,rslave
+      - /proc:/host/proc:ro
+      - /sys:/host/sys:ro
+      - /sys:/sys:ro
+      - /var/run:/var/run:ro
+      - /var/lib/docker:/var/lib/docker:ro
+      - /dev/disk:/dev/disk:ro
+      - /var/log:/var/log:ro
+      - /run/log/journal:/run/log/journal:ro
+      - /etc/machine-id:/etc/machine-id:ro
+
+volumes:
+  alloy-data:

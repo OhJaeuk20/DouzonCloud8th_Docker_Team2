@@ -1,0 +1,178 @@
+// 요리조리 수집기 설정 (9대 공통)
+// 메트릭은 Prometheus로, 로그는 Loki로 보낸다. 받는 곳은 worker3(192.168.0.223).
+
+// ───────── 보내는 곳 ─────────
+prometheus.remote_write "default" {
+  endpoint {
+    url = "http://192.168.0.223:9090/api/v1/write"
+  }
+}
+
+loki.write "default" {
+  endpoint {
+    url = "http://192.168.0.223:3100/loki/api/v1/push"
+  }
+}
+
+// ───────── 1. 서버 메트릭 (node-exporter 기능) ─────────
+prometheus.exporter.unix "host" {
+  procfs_path = "/host/proc"
+  sysfs_path  = "/host/sys"
+  rootfs_path = "/host/root"
+
+  filesystem {
+    mount_points_exclude = "^/(dev|proc|sys|run|snap|boot/efi|var/lib/docker/.+)($|/)"
+    fs_types_exclude     = "^(autofs|binfmt_misc|bpf|cgroup2?|configfs|debugfs|devpts|devtmpfs|fusectl|hugetlbfs|mqueue|nsfs|overlay|proc|pstore|rpc_pipefs|securityfs|squashfs|sysfs|tmpfs|tracefs)$"
+  }
+}
+
+discovery.relabel "host" {
+  targets = prometheus.exporter.unix.host.targets
+
+  rule {
+    target_label = "instance"
+    replacement  = constants.hostname
+  }
+
+  rule {
+    target_label = "job"
+    replacement  = "node"
+  }
+}
+
+prometheus.scrape "host" {
+  targets         = discovery.relabel.host.output
+  forward_to      = [prometheus.remote_write.default.receiver]
+  scrape_interval = "15s"
+}
+
+// ───────── 2. 컨테이너 메트릭 (cAdvisor 기능) ─────────
+prometheus.exporter.cadvisor "containers" {
+  docker_host      = "unix:///var/run/docker.sock"
+  storage_duration = "2m"
+  // 도커 컨테이너만 수집한다 (systemd 서비스별 수치는 빼서 메모리를 아낀다)
+  docker_only      = true
+}
+
+discovery.relabel "containers" {
+  targets = prometheus.exporter.cadvisor.containers.targets
+
+  rule {
+    target_label = "instance"
+    replacement  = constants.hostname
+  }
+
+  rule {
+    target_label = "job"
+    replacement  = "cadvisor"
+  }
+}
+
+prometheus.scrape "containers" {
+  targets         = discovery.relabel.containers.output
+  forward_to      = [prometheus.remote_write.default.receiver]
+  scrape_interval = "15s"
+}
+
+// ───────── 3. 시스템 로그 (journal: ssh 접속, sudo, docker 데몬, 명령 기록) ─────────
+loki.relabel "journal" {
+  forward_to = []
+
+  rule {
+    source_labels = ["__journal__systemd_unit"]
+    target_label  = "unit"
+  }
+
+  rule {
+    source_labels = ["__journal_syslog_identifier"]
+    target_label  = "syslog_identifier"
+  }
+
+  rule {
+    source_labels = ["__journal_priority_keyword"]
+    target_label  = "level"
+  }
+}
+
+loki.source.journal "journal" {
+  path          = "/var/log/journal"
+  max_age       = "12h"
+  relabel_rules = loki.relabel.journal.rules
+  forward_to    = [loki.write.default.receiver]
+  labels        = {job = "journal", host = constants.hostname}
+}
+
+// ───────── 4. 컨테이너 로그 ─────────
+discovery.docker "containers" {
+  host = "unix:///var/run/docker.sock"
+}
+
+discovery.relabel "docker_logs" {
+  targets = discovery.docker.containers.targets
+
+  rule {
+    source_labels = ["__meta_docker_container_name"]
+    regex         = "/(.*)"
+    target_label  = "container"
+  }
+
+  rule {
+    source_labels = ["__meta_docker_container_label_com_docker_swarm_service_name"]
+    target_label  = "service"
+  }
+}
+
+loki.source.docker "containers" {
+  host       = "unix:///var/run/docker.sock"
+  targets    = discovery.relabel.docker_logs.output
+  forward_to = [loki.write.default.receiver]
+  labels     = {job = "docker", host = constants.hostname}
+}
+
+// ═════════ 여기부터 MaxScale 용 추가분 (worker2 만. 2026-12-09) ═════════
+// ───────── 5. MaxScale 로그 (Master 변경, 승격, 서버 상태 변화, 인증 실패) ─────────
+// MaxScale 은 로그를 컨테이너 안 파일(/var/log/maxscale/maxscale.log)에 쓴다.
+// ~/project/mariadb/docker-compose.yml 에서 그 폴더를 볼륨(maxscale_maxscale-log)으로 빼 두었고,
+// Alloy 는 /var/lib/docker 를 읽기 전용으로 보고 있으므로 볼륨 안의 파일을 그대로 읽는다.
+loki.source.file "maxscale" {
+  targets = [
+    {__path__ = "/var/lib/docker/volumes/maxscale_maxscale-log/_data/maxscale.log", job = "maxscale-log", host = constants.hostname},
+  ]
+  forward_to = [loki.write.default.receiver]
+}
+
+// ═════════ 여기부터 추적(Tempo) 용 추가분 (worker2 만. 2026-12-10) ═════════
+// ───────── 6. 추적 수신·전달 ─────────
+// 경로: 백엔드 5개 → 이 Alloy(4317 gRPC / 4318 HTTP) → worker3 Tempo(192.168.0.223:4317)
+// Alloy 는 host 네트워크라 이 서버의 4317·4318 포트를 직접 연다.
+otelcol.receiver.otlp "default" {
+  grpc {
+    endpoint = "0.0.0.0:4317"
+  }
+
+  http {
+    endpoint = "0.0.0.0:4318"
+  }
+
+  output {
+    traces = [otelcol.processor.batch.default.input]
+  }
+}
+
+// 받은 추적을 모아서 한 번에 보낸다 (전송 횟수를 줄인다)
+otelcol.processor.batch "default" {
+  output {
+    traces = [otelcol.exporter.otlp.tempo.input]
+  }
+}
+
+otelcol.exporter.otlp "tempo" {
+  client {
+    endpoint = "192.168.0.223:4317"
+
+    // 내부망이라 암호화(TLS) 없이 보낸다
+    tls {
+      insecure = true
+    }
+  }
+}

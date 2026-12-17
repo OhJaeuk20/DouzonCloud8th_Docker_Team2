@@ -1,0 +1,20 @@
+# 서버 9대의 메트릭은 각 서버의 Alloy가 remote_write로 보내 준다.
+# 그래서 여기에는 Prometheus 자기 자신만 수집 대상으로 둔다.
+global:
+  scrape_interval: 15s
+  evaluation_interval: 15s
+
+# 알림 규칙 파일
+rule_files:
+  - /etc/prometheus/rules.yml
+
+# 규칙에 걸린 알림을 Alertmanager로 넘긴다
+alerting:
+  alertmanagers:
+    - static_configs:
+        - targets: ["alertmanager:9093"]
+
+scrape_configs:
+  - job_name: prometheus
+    static_configs:
+      - targets: ["localhost:9090"]

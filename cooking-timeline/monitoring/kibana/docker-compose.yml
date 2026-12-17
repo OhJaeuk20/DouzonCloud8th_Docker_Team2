@@ -1,0 +1,29 @@
+# 요리조리 Kibana (worker3, 192.168.0.223). 2026-12-14 추가
+# 위치: /home/kevin/project/kibana/docker-compose.yml
+# 실행: docker compose up -d        화면: http://192.168.0.223:5601
+# ES 는 worker6(https://192.168.0.228:9200, 9.5.7, 김진형 담당). Kibana 는 ES 와 버전을 맞춰야 해서 9.5.7 로 고정한다.
+# 2026-12-16: 보안 점검(CRITICAL 1건) 때문에 9.5.8 로 올림. ES 도 9.5.8 로 맞출 예정(진형님). 되돌리기는 docker-compose.yml.bak-before-958-1216
+# ES 연결 정보는 같은 폴더 kibana.yml(chmod 600) 에 있다: 서비스 토큰 방식(elastic/kibana, 이름 yorijori-kibana).
+# 토큰 값은 서버 파일에만 있다(보안상 생략). ES 인증서는 자체 서명이라 http_ca.crt 로 검증한다.
+name: kibana
+
+services:
+  kibana:
+    image: docker.elastic.co/kibana/kibana:9.5.8
+    container_name: kibana
+    restart: always
+    # worker3 여유 메모리가 약 2.7GB 라 1GB 로 제한한다
+    mem_limit: 1g
+    environment:
+      - TZ=Asia/Seoul
+    volumes:
+      # 설정 파일과 CA 인증서(읽기 전용). 컨테이너 안 kibana 사용자가 uid 1000 이라 서버의 kevin(uid 1000) 소유 600 파일을 읽을 수 있다
+      - ./kibana.yml:/usr/share/kibana/config/kibana.yml:ro
+      - ./http_ca.crt:/usr/share/kibana/config/http_ca.crt:ro
+      # 내부 데이터가 컨테이너를 다시 만들어도 남도록 이름 볼륨에 둔다
+      - kibana-data:/usr/share/kibana/data
+    ports:
+      - "5601:5601"
+
+volumes:
+  kibana-data:

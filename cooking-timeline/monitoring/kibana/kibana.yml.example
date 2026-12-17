@@ -1,0 +1,12 @@
+# 요리조리 Kibana 설정 (서버의 실제 파일은 /home/kevin/project/kibana/kibana.yml, chmod 600)
+# 이 파일은 토큰을 뺀 보기용이다.
+server.host: "0.0.0.0"
+server.name: "yorijori-kibana"
+server.publicBaseUrl: "http://192.168.0.223:5601"
+# Elastic 으로 사용 통계를 보내지 않는다
+telemetry.optIn: false
+
+elasticsearch.hosts: ["https://192.168.0.228:9200"]
+# 서비스 토큰(elastic/kibana, 이름 yorijori-kibana). 진형님이 발급 (보안상 생략)
+elasticsearch.serviceAccountToken: "(보안상 생략)"
+elasticsearch.ssl.certificateAuthorities: ["/usr/share/kibana/config/http_ca.crt"]
