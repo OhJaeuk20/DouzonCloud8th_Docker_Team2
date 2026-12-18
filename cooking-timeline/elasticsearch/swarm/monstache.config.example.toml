@@ -1,0 +1,20 @@
+# Monstache 설정 예시. 복사해서 비밀번호를 채운 뒤 secret 으로 넣고, 채운 파일은 지움
+# VM 때와 다른 것: IP 주소 대신 서비스 이름(mongo1, elasticsearch)으로 부름
+
+# 몽고 주소 (읽기 전용 계정). 3대를 다 적어서 PRIMARY 가 바뀌어도 이어서 읽음
+mongo-url = "mongodb://CHANGE_USER:CHANGE_ME@mongo1:27017,mongo2:27017,mongo3:27017/?authSource=admin&replicaSet=rs-yorijori"
+# ES 주소. db_net 안이라 http
+elasticsearch-urls = ["http://elasticsearch:9200"]
+# ES 쓰기 계정 (init-es-swarm.sh 가 만드는 계정)
+elasticsearch-user = "monstache_writer"
+elasticsearch-password = "CHANGE_ME"
+# 켤 때 지금 있는 레시피를 한 번 다 복사
+direct-read-namespaces = ["yorijori.recipes"]
+# 그 뒤에는 새로 들어오는 레시피를 바로바로 복사
+change-stream-namespaces = ["yorijori.recipes"]
+# 이어하기 기록을 안 남김 (몽고 계정이 읽기 전용이라 기록을 못 씀). 그래서 켤 때마다 처음부터 복사
+resume = false
+verbose = false
+# 상태 확인 주소(/healthz)를 켬. 스택 파일의 healthcheck 가 부름
+enable-http-server = true
+http-server-addr = ":8080"

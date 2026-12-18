@@ -1,0 +1,126 @@
+{
+  "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0,
+    "analysis": {
+      "analyzer": {
+        "yorijori_nori": {
+          "type": "custom",
+          "tokenizer": "nori_tokenizer",
+          "filter": [
+            "yorijori_pos",
+            "lowercase"
+          ]
+        }
+      },
+      "filter": {
+        "yorijori_pos": {
+          "type": "nori_part_of_speech",
+          "stoptags": [
+            "EP",
+            "EF",
+            "EC",
+            "ETN",
+            "ETM",
+            "IC",
+            "JKS",
+            "JKC",
+            "JKG",
+            "JKO",
+            "JKB",
+            "JKV",
+            "JKQ",
+            "JX",
+            "JC",
+            "MAG",
+            "MAJ",
+            "MM",
+            "SP",
+            "SSC",
+            "SSO",
+            "SC",
+            "SE",
+            "XPN",
+            "XSA",
+            "XSN",
+            "XSV",
+            "UNA",
+            "NA",
+            "VSV",
+            "NNB"
+          ]
+        }
+      }
+    }
+  },
+  "mappings": {
+    "dynamic": false,
+    "properties": {
+      "recipe_id": {
+        "type": "long"
+      },
+      "title": {
+        "type": "text",
+        "analyzer": "yorijori_nori"
+      },
+      "intro": {
+        "type": "text",
+        "analyzer": "yorijori_nori"
+      },
+      "tags": {
+        "type": "text",
+        "analyzer": "yorijori_nori"
+      },
+      "ingredients": {
+        "properties": {
+          "name": {
+            "type": "text",
+            "analyzer": "yorijori_nori"
+          }
+        }
+      },
+      "cook_time_text": {
+        "type": "keyword"
+      },
+      "cook_time_min": {
+        "type": "integer"
+      },
+      "difficulty_text": {
+        "type": "keyword"
+      },
+      "category": {
+        "type": "keyword"
+      },
+      "registered_at": {
+        "type": "date"
+      },
+      "trending_history": {
+        "type": "nested",
+        "properties": {
+          "date": {
+            "type": "date"
+          },
+          "keyword": {
+            "type": "keyword"
+          },
+          "rank": {
+            "type": "integer"
+          },
+          "video_id": {
+            "type": "keyword"
+          },
+          "title": {
+            "type": "text",
+            "analyzer": "yorijori_nori"
+          },
+          "view_count": {
+            "type": "long"
+          },
+          "views_per_day": {
+            "type": "long"
+          }
+        }
+      }
+    }
+  }
+}
