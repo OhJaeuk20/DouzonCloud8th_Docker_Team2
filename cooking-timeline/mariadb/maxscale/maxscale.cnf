@@ -8,12 +8,12 @@ substitute_variables=true
 
 [db1]
 type=server
-address=192.168.0.226
+address=mariadb1
 port=3306
 
 [db2]
 type=server
-address=192.168.0.227
+address=mariadb2
 port=3306
 
 # 감시 + 자동 승격
