@@ -83,14 +83,14 @@ services:
     entrypoint:
       - sh
       - -c
-      - 'export ES_GRAFANA_PW="$$(cat /run/secrets/es_grafana_pw)"; exec /run.sh'
+      - 'export ES_GRAFANA_PW="$$(cat /run/secrets/es_grafana_pw_v2)"; exec /run.sh'
     environment:
       - TZ=Asia/Seoul
       - GF_AUTH_ANONYMOUS_ENABLED=true
       - GF_AUTH_ANONYMOUS_ORG_ROLE=Viewer
       - GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH=/var/lib/grafana/dashboards/yorijori-overview.json
     secrets:
-      - es_grafana_pw
+      - es_grafana_pw_v2                            # [새 ES 준비] 새 grafana_reader 비밀번호. 따옴표 없이 값만 넣어 만든다
     volumes:
       - /home/kevin/project/monitoring/server/grafana/provisioning:/etc/grafana/provisioning:ro
       - /home/kevin/project/monitoring/server/grafana/certs:/etc/grafana/certs:ro
@@ -101,7 +101,7 @@ services:
         published: 3000
         protocol: tcp
         mode: host
-    networks: [mon_net]
+    networks: [mon_net, db_net]                    # [새 ES 준비] 스웜 ES(http://elasticsearch:9200)는 db_net 안에서만 열려 있다
     # [변경] depends_on(prometheus, loki) 삭제: stack 은 depends_on 을 무시한다. Grafana 는 순서와 상관없이 뜬다.
     deploy: *on_worker3
 
@@ -144,14 +144,14 @@ services:
     volumes:
       # kibana.yml 에 ES 서비스 토큰이 들어 있다(worker3 에만 있는 권한 600 파일). 파일째 그대로 붙인다.
       - /home/kevin/project/kibana/kibana.yml:/usr/share/kibana/config/kibana.yml:ro
-      - /home/kevin/project/kibana/http_ca.crt:/usr/share/kibana/config/http_ca.crt:ro
+      # [새 ES 준비] 새 ES 는 http 라 CA 파일이 필요 없다(아래 줄 삭제)
       - kibana-data:/usr/share/kibana/data
     ports:
       - target: 5601
         published: 5601
         protocol: tcp
         mode: host
-    networks: [mon_net]
+    networks: [mon_net, db_net]                    # [새 ES 준비] 스웜 ES(http://elasticsearch:9200)는 db_net 안에서만 열려 있다
     deploy:
       mode: replicated
       replicas: 1
@@ -179,7 +179,8 @@ services:
       - PROMETHEUS_URL=http://prometheus:9090
       - LOKI_URL=http://loki:3100
       - SLACK_ENABLED=true
-      - CLAUDE_MODEL=claude-sonnet-5-5
+      - CLAUDE_MODEL=claude-sonnet-5-5            # [2026-12-17 18:22 change] opus-5-5 -> sonnet-5-5 (requested by owner)
+      - MAX_CALLS_PER_DAY=100                       # [2026-12-17 15:48 변경] 하루 호출 상한 30(기본값) → 100 (황시영 요청)
     secrets:
       - anthropic_api_key
       - slack_webhook_url                           # [변경] ../monitoring/server/secrets 파일 bind mount → secret(경로 동일)
@@ -193,7 +194,7 @@ services:
 secrets:                                            # 전부 미리 만들어 둔 것을 쓴다(secrets-create.sh)
   slack_webhook_url:
     external: true
-  es_grafana_pw:
+  es_grafana_pw_v2:
     external: true
   anthropic_api_key:
     external: true
@@ -219,3 +220,5 @@ volumes:
 networks:
   mon_net:
     external: true                                  # 매니저에 이미 있는 overlay (10.10.50.0/24)
+  db_net:
+    external: true                                  # [새 ES 준비] grafana, kibana 가 ES 에 붙는 용도로만 쓴다

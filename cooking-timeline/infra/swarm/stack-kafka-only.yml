@@ -1,6 +1,5 @@
 version: "3.8"
 
-# ==================== 공통 앵커(Anchor) 정의 ====================
 x-logging: &logging
   driver: json-file
   options:
@@ -23,151 +22,6 @@ x-kafka-deploy: &kafka-deploy
       memory: 1G
 
 services:
-  # ================================================================
-  # 1. 외부 진입 로드밸런서 계층 (worker1, worker2 / HAProxy + Keepalived)
-  # ================================================================
-  haproxy-master:
-    image: 192.168.0.224/app/haproxy-front:4.0
-    user: "99:99"
-    cap_drop:
-      - ALL
-    ports:
-      - target: 8080
-        published: 80
-        protocol: tcp
-        mode: host
-      - target: 8443
-        published: 443
-        protocol: tcp
-        mode: host
-      - target: 8404
-        published: 8404
-        protocol: tcp
-        mode: host
-      - target: 8405
-        published: 8405
-        protocol: tcp
-        mode: host
-    secrets:
-      - source: front_service_pem
-        target: /run/secrets/front_service_pem
-        uid: "99"
-        gid: "99"
-        mode: 0400
-      - source: front_stats_pem
-        target: /run/secrets/front_stats_pem
-        uid: "99"
-        gid: "99"
-        mode: 0400
-    networks:
-      - front_net
-    logging: *logging
-    deploy:
-      replicas: 1
-      placement:
-        constraints:
-          - node.labels.lb == master
-      restart_policy:
-        condition: on-failure
-        delay: 5s
-      resources:
-        limits:
-          cpus: "0.50"
-          memory: 256M
-
-  haproxy-standby:
-    image: 192.168.0.224/app/haproxy-front:4.0
-    user: "99:99"
-    cap_drop:
-      - ALL
-    ports:
-      - target: 8080
-        published: 80
-        protocol: tcp
-        mode: host
-      - target: 8443
-        published: 443
-        protocol: tcp
-        mode: host
-      - target: 8404
-        published: 8404
-        protocol: tcp
-        mode: host
-      - target: 8405
-        published: 8405
-        protocol: tcp
-        mode: host
-    secrets:
-      - source: front_service_pem
-        target: /run/secrets/front_service_pem
-        uid: "99"
-        gid: "99"
-        mode: 0400
-      - source: front_stats_pem
-        target: /run/secrets/front_stats_pem
-        uid: "99"
-        gid: "99"
-        mode: 0400
-    networks:
-      - front_net
-    logging: *logging
-    deploy:
-      replicas: 1
-      placement:
-        constraints:
-          - node.labels.lb == standby
-      restart_policy:
-        condition: on-failure
-        delay: 5s
-      resources:
-        limits:
-          cpus: "0.50"
-          memory: 256M
-
-  # ================================================================
-  # 2. 내부 API 게이트웨이 로드밸런서 (worker1, worker2 각 1개)
-  # ================================================================
-  haproxy-be:
-    image: 192.168.0.224/app/haproxy-be:3.0
-    user: "99:99"
-    cap_drop:
-      - ALL
-    ports:
-      - target: 8080
-        published: 8080
-        protocol: tcp
-        mode: ingress
-      - target: 8406
-        published: 8406
-        protocol: tcp
-        mode: ingress
-    secrets:
-      - source: be_service_pem
-        target: be_service_pem
-        uid: "99"
-        gid: "99"
-        mode: 0400
-    networks:
-      - front_net
-      - back_net
-    logging: *logging
-    deploy:
-      replicas: 2
-      placement:
-        constraints:
-          - node.labels.tier == app
-        max_replicas_per_node: 1
-      restart_policy:
-        condition: any
-        delay: 5s
-      resources:
-        limits:
-          cpus: "0.50"
-          memory: 256M
-
-  # ================================================================
-  # 3. Kafka KRaft 3중화 브로커 (worker4~6 / mq=1~3)
-  # ================================================================
   kafka-1:
     <<: *kafka-broker
     hostname: kafka-1
@@ -255,9 +109,6 @@ services:
         constraints:
           - node.labels.mq == 3
 
-  # ================================================================
-  # 4. 실시간 파일 감시 Producer (worker2 고정, 1개)
-  # ================================================================
   producer:
     image: 192.168.0.224/app/kafka-producer:2.0
     user: "1000:1000"
@@ -287,9 +138,6 @@ services:
         limits:
           memory: 256M
 
-  # ================================================================
-  # 5. MongoDB 적재 Consumer (worker4~6 각 1개, 총 3개)
-  # ================================================================
   consumer-mongo:
     image: 192.168.0.224/app/kafka-consumer:2.0
     user: "1000:1000"
@@ -325,17 +173,11 @@ services:
         limits:
           memory: 256M
 
-  # ================================================================
-  # 6. MariaDB 적재 Consumer (worker4~6 각 1개, 총 3개)
-  # ================================================================
   consumer-maria:
     image: 192.168.0.224/app/kafka-consumer:2.0
     user: "1000:1000"
     entrypoint: ["/bin/sh", "-c"]
     command:
-      # [2026-12-17 수정] docker stack deploy는 command의 $(...)를 자신의 변수 보간으로 먼저 해석해서
-      # "invalid interpolation format... you may need to escape any $ with another $" 에러가 났음(docker compose config는 통과하지만
-      # 실제 배포 때만 걸림). $$(...)로 escape해야 셸에 그대로 전달됨.
       - 'export MARIA_PASSWORD="$$(tr -d "\r\n" < /run/secrets/mariadb_password)" && exec python -u consumer_maria.py'
     networks:
       - kafka_net
@@ -371,22 +213,12 @@ volumes:
   kafka3_data:
 
 secrets:
-  front_service_pem:
-    external: true
-  front_stats_pem:
-    external: true
-  be_service_pem:
-    external: true
   mongo_writer_password:
     external: true
   mariadb_password:
     external: true
 
 networks:
-  front_net:
-    external: true
-  back_net:
-    external: true
   kafka_net:
     external: true
   db_net:
